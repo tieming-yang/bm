@@ -515,17 +515,24 @@ for (const language of ["en", "zh-TW"]) {
     const messages = JSON.parse(readFileSync(new URL(`../src/lib/i18n/locales/${language}/ar.json`, import.meta.url), "utf8"));
     const instance = i18next.createInstance();
     await instance.init({ lng: language, resources: { [language]: { ar: messages } } });
-    const Overlay = loadSourceModule("src/app/(works)/ar/components/model-overlay.tsx", {
+    const overlayMocks = {
+      "@/app/loading": { __esModule: true, default: () => React.createElement("span", null, "loading") },
+      "@/components/ui/button": {
+        Button: ({ children, asChild, ...props }) =>
+          asChild ? children : React.createElement("button", props, children),
+      },
       "@/utils/to-title": { __esModule: true, default: (value) => value },
       "@react-three/drei": { Center: ({ children }) => children },
       "@react-three/fiber": { Canvas: () => null, useFrame() {} },
       "framer-motion": { useReducedMotion: () => true, AnimatePresence: ({ children }) => children, motion: { span: ({ children, className }) => React.createElement("span", { className }, children) } },
       "@/hooks/use-translation": { __esModule: true, default: () => ({ t: instance.getFixedT(language, "ar"), currentLanguage: language }) },
       "@/lib/ar/narration": { bindNarration },
-    }).default;
+    };
+    const Overlay = loadSourceModule("src/app/(works)/ar/components/model-overlay.tsx", overlayMocks).default;
 
     const standaloneMarkup = renderToStaticMarkup(React.createElement(Overlay, { modelURL: "/model.glb", title: "Adam", titleZh: "亞當", audioURL: "/english.mp3", audioZhURL: "/chinese.mp3" }));
     assert.match(standaloneMarkup, language === "en" ? /src="\/english.mp3"/ : /src="\/chinese.mp3"/);
+    assert.ok(standaloneMarkup.includes(messages.ar.viewer.status.loadingModel));
     assert.ok(standaloneMarkup.includes(messages.ar.viewer.actions.pause));
     assert.ok(standaloneMarkup.includes(messages.ar.viewer.actions.toggleTitleLanguage));
     assert.equal(standaloneMarkup.includes(messages.ar.viewer.actions.stop), false);
@@ -544,11 +551,59 @@ for (const language of ["en", "zh-TW"]) {
       onRescan: () => {},
       onExit: () => {},
     }));
+    assert.ok(sessionMarkup.includes(messages.ar.viewer.status.loadingModel));
     assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.showModel));
     assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.showVideo));
     assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.exit));
     assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.exitShort));
     assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.rescan));
+
+    // Verify 3D model ready hides loadingModel, and WebGL context loss renders reloadModel CTA
+    let overlayMode = "ready";
+    let overlayStateCall = 0;
+    const FakeOverlayReact = {
+      ...React,
+      useState(initial) {
+        overlayStateCall += 1;
+        if (overlayMode === "contextLost" && overlayStateCall === 6) {
+          return [true, () => {}];
+        }
+        if (overlayMode === "ready" && overlayStateCall === 7) {
+          return ["/model.glb#0", () => {}];
+        }
+        return React.useState(initial);
+      },
+    };
+    const CustomOverlay = loadSourceModule("src/app/(works)/ar/components/model-overlay.tsx", {
+      ...overlayMocks,
+      react: { __esModule: true, default: FakeOverlayReact, ...FakeOverlayReact },
+    }).default;
+
+    overlayStateCall = 0;
+    const readyMarkup = renderToStaticMarkup(React.createElement(CustomOverlay, {
+      modelURL: "/model.glb",
+      title: "Adam",
+      audioURL: "/english.mp3",
+      audioZhURL: "/chinese.mp3",
+    }));
+    assert.equal(readyMarkup.includes(messages.ar.viewer.status.loadingModel), false);
+    assert.equal(readyMarkup.includes(messages.ar.viewer.status.webglContextLost), false);
+
+    overlayMode = "contextLost";
+    overlayStateCall = 0;
+    const contextLostMarkup = renderToStaticMarkup(React.createElement(CustomOverlay, {
+      modelURL: "/model.glb",
+      title: "Adam",
+      audioURL: "/english.mp3",
+      audioZhURL: "/chinese.mp3",
+      onRescan: () => {},
+      onExit: () => {},
+    }));
+    assert.equal(contextLostMarkup.includes(messages.ar.viewer.status.loadingModel), false);
+    assert.ok(contextLostMarkup.includes(messages.ar.viewer.status.webglContextLost));
+    assert.ok(contextLostMarkup.includes(messages.ar.viewer.actions.reloadModel));
+    assert.ok(contextLostMarkup.includes(messages.ar.viewer.actions.exit));
+    assert.ok(contextLostMarkup.includes(messages.ar.viewer.actions.rescan));
 
     if (language === "zh-TW") {
       const missing = renderToStaticMarkup(React.createElement(Overlay, { modelURL: "/model.glb", title: "Adam", audioURL: "/english.mp3" }));

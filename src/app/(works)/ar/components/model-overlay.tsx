@@ -4,9 +4,20 @@ import toTitle from "@/utils/to-title";
 import { Center, useGLTF } from "@react-three/drei";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { BoxIcon, FilmIcon, GlobeIcon, PauseIcon, PlayIcon, ScanIcon, XIcon } from "lucide-react";
+import {
+  AlertCircleIcon,
+  BoxIcon,
+  FilmIcon,
+  GlobeIcon,
+  PauseIcon,
+  PlayIcon,
+  ScanIcon,
+  XIcon,
+} from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
 import type { Group } from "three";
+import Loading from "@/app/loading";
+import { Button } from "@/components/ui/button";
 import useTranslation from "@/hooks/use-translation";
 import { bindNarration, type NarrationStatus } from "@/lib/ar/narration";
 
@@ -65,6 +76,7 @@ export default function ModelOverlay({
 }
 
 function FigureModel({ modelURL }: { modelURL: string }) {
+  const { t } = useTranslation("ar");
   const interactionRef = useRef({
     activePointers: new Map<number, { x: number; y: number }>(),
     lastX: 0,
@@ -74,6 +86,30 @@ function FigureModel({ modelURL }: { modelURL: string }) {
   });
   const [rotation, setRotation] = useState({ x: 0, y: MODEL_FACE_USER_Y_ROTATION });
   const [scale, setScale] = useState(1);
+  const [canvasElement, setCanvasElement] = useState<HTMLCanvasElement | null>(null);
+  const [canvasEpoch, setCanvasEpoch] = useState(0);
+  const [contextLost, setContextLost] = useState(false);
+  const [loadedAttemptKey, setLoadedAttemptKey] = useState<string | null>(null);
+
+  const attemptKey = `${modelURL}#${canvasEpoch}`;
+  const isLoadingModel = !contextLost && loadedAttemptKey !== attemptKey;
+
+  useEffect(() => {
+    if (!canvasElement) return;
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      setContextLost(true);
+    };
+    const handleContextRestored = () => {
+      setContextLost(false);
+    };
+    canvasElement.addEventListener("webglcontextlost", handleContextLost);
+    canvasElement.addEventListener("webglcontextrestored", handleContextRestored);
+    return () => {
+      canvasElement.removeEventListener("webglcontextlost", handleContextLost);
+      canvasElement.removeEventListener("webglcontextrestored", handleContextRestored);
+    };
+  }, [canvasElement]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const pointers = interactionRef.current.activePointers;
@@ -155,32 +191,76 @@ function FigureModel({ modelURL }: { modelURL: string }) {
   };
 
   return (
-    <div
-      className="absolute inset-0 z-10 cursor-grab active:cursor-grabbing"
-      style={{ touchAction: "none" }}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerEnd}
-      onPointerCancel={handlePointerEnd}
-    >
-      <Canvas
-        camera={{ position: [0, 0, 3.2], fov: 35 }}
-        gl={{ alpha: true, antialias: true }}
-        onCreated={({ gl }) => {
-          gl.setClearAlpha(0);
-        }}
+    <>
+      <div
+        className="absolute inset-0 z-10 cursor-grab active:cursor-grabbing"
+        style={{ touchAction: "none" }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
       >
-        <ambientLight intensity={1.6} />
-        <directionalLight position={[2, 3, 4]} intensity={2.2} />
-        <React.Suspense fallback={null}>
-          <Center>
-            <group rotation={[rotation.x, rotation.y, 0]} scale={scale}>
-              <RotatingGLB modelURL={modelURL} />
-            </group>
-          </Center>
-        </React.Suspense>
-      </Canvas>
-    </div>
+        <Canvas
+          key={attemptKey}
+          camera={{ position: [0, 0, 3.2], fov: 35 }}
+          gl={{ alpha: true, antialias: true }}
+          onCreated={({ gl }) => {
+            gl.setClearAlpha(0);
+            setCanvasElement(gl.domElement);
+          }}
+        >
+          <ambientLight intensity={1.6} />
+          <directionalLight position={[2, 3, 4]} intensity={2.2} />
+          <React.Suspense fallback={null}>
+            <Center>
+              <group rotation={[rotation.x, rotation.y, 0]} scale={scale}>
+                <RotatingGLB
+                  modelURL={modelURL}
+                  attemptKey={attemptKey}
+                  onReady={setLoadedAttemptKey}
+                />
+              </group>
+            </Center>
+          </React.Suspense>
+        </Canvas>
+      </div>
+
+      {isLoadingModel ? (
+        <div className="pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <Loading />
+          <p
+            role="status"
+            className="rounded-full border border-white/15 bg-[#131313]/85 px-4 py-1.5 text-xs text-white/90 backdrop-blur-md sm:text-sm"
+          >
+            {t("ar.viewer.status.loadingModel")}
+          </p>
+        </div>
+      ) : null}
+
+      {contextLost ? (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-5 pb-24">
+          <section
+            role="alert"
+            className="pointer-events-auto mx-auto flex w-full max-w-md flex-col items-center gap-4 rounded-3xl border border-white/15 bg-[#131313]/95 p-6 text-center text-white shadow-2xl sm:p-8"
+          >
+            <AlertCircleIcon className="h-8 w-8 text-[#f1d7a4]" aria-hidden="true" />
+            <p className="text-sm leading-relaxed text-white/90 sm:text-base">
+              {t("ar.viewer.status.webglContextLost")}
+            </p>
+            <Button
+              type="button"
+              onClick={() => {
+                setContextLost(false);
+                setCanvasElement(null);
+                setCanvasEpoch((current) => current + 1);
+              }}
+            >
+              {t("ar.viewer.actions.reloadModel")}
+            </Button>
+          </section>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -440,11 +520,20 @@ function OverlayHUD({
   );
 }
 
-function RotatingGLB({ modelURL }: { modelURL: string }) {
+function RotatingGLB({
+  modelURL,
+  attemptKey,
+  onReady,
+}: {
+  modelURL: string;
+  attemptKey: string;
+  onReady: (attemptKey: string) => void;
+}) {
   const reducedMotion = useReducedMotion();
   const { scene } = useGLTF(modelURL);
   const groupRef = useRef<Group>(null);
   const animTimeRef = useRef(0);
+  const readyKeyRef = useRef<string | null>(null);
   const duration = 2; // 1.2 seconds entry animation
   const rotatoinOffset = -Math.PI * 6;
 
@@ -455,9 +544,13 @@ function RotatingGLB({ modelURL }: { modelURL: string }) {
       groupRef.current.scale.setScalar(reducedMotion ? 1 : 0);
       groupRef.current.rotation.y = reducedMotion ? 0 : rotatoinOffset;
     }
-  }, [modelURL, reducedMotion]);
+  }, [modelURL, reducedMotion, rotatoinOffset]);
 
-  useFrame((state, delta) => {
+  useFrame((_state, delta) => {
+    if (readyKeyRef.current !== attemptKey) {
+      readyKeyRef.current = attemptKey;
+      onReady(attemptKey);
+    }
     if (reducedMotion) return;
     if (animTimeRef.current < duration) {
       animTimeRef.current = Math.min(animTimeRef.current + delta, duration);
