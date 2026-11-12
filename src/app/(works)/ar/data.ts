@@ -19,7 +19,7 @@ export const ModelScheme = z.object({
   contentType: ModelContentTypeScheme,
   title: z.string(),
   titleZh: z.string(),
-  modelPath: z.string(),
+  modelPath: z.string().trim().min(1),
   targetIndex: z.number().optional(), // for mapping to target
   targetsPath: z.string().optional(),
   createdAt: FirestoreTimestampScheme,
@@ -40,13 +40,13 @@ export const ARScheme = z.object({
   title: z.string(),
   description: z.string(),
   version: z.string(),
-  targetsPath: z.string(),
+  targetsPath: z.string().trim().min(1),
   items: z.array(
     z.object({
       modelId: z.string(),
       title: z.string(),
       titleZh: z.string().optional(),
-      modelPath: z.string(),
+      modelPath: z.string().trim().min(1),
       videoPath: z.string().optional(),
       audioPath: z.string().optional(),
       audioPathZh: z.string().optional(),

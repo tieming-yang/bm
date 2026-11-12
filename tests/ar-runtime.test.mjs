@@ -8,6 +8,22 @@ import { loadSourceModule } from "./helpers/source-module.mjs";
 
 const { startARSession } = loadSourceModule("src/lib/ar/session.ts");
 const { bindNarration } = loadSourceModule("src/lib/ar/narration.ts");
+const {
+  detectInAppBrowser,
+  buildExternalBrowserURL,
+  classifyCameraError,
+  requestARCamera,
+} = loadSourceModule("src/lib/ar/camera.ts");
+const { getR2URL } = loadSourceModule("src/utils/get-r2-path.ts", {
+  "@/models/config": {
+    __esModule: true,
+    default: { r2ARAssetsBaseURL: "https://ar-assets.beyond-media.art/" },
+  },
+});
+const { ARScheme } = loadSourceModule("src/app/(works)/ar/data.ts", {
+  "../../../lib/firebase/firebase.ts": { __esModule: true, default: { db: {} } },
+  "firebase/firestore": { collection() {}, getDocs() {} },
+});
 
 function events() {
   const handlers = new Map();
@@ -257,3 +273,142 @@ for (const language of ["en", "zh-TW"]) {
     assert.doesNotMatch(viewerMarkup, /top-5\s+right-5/);
   });
 }
+
+test("R2 path helper normalizes relative paths and rejects malformed or external URLs", () => {
+  assert.equal(getR2URL("/targets/collection-00/v0/targets.mind"), "https://ar-assets.beyond-media.art/targets/collection-00/v0/targets.mind");
+  assert.equal(getR2URL("targets/collection-00/v0/targets.mind"), "https://ar-assets.beyond-media.art/targets/collection-00/v0/targets.mind");
+  assert.throws(() => getR2URL(""), /Invalid R2 asset path/);
+  assert.throws(() => getR2URL("   "), /Invalid R2 asset path/);
+  assert.throws(() => getR2URL("https://evil.example/targets.mind"), /Invalid R2 asset path/);
+  assert.throws(() => getR2URL("//evil.example/targets.mind"), /Invalid R2 asset path/);
+
+  const timestamp = { seconds: 1, nanoseconds: 0 };
+  assert.throws(() => ARScheme.parse({
+    id: "ar-1",
+    title: "Bible AR",
+    description: "",
+    version: "0",
+    targetsPath: "   ",
+    items: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  }));
+});
+
+test("in-app browser detection and camera error classification distinguish actionable causes", () => {
+  const safariUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1";
+  const lineUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari Line/15.1.0";
+  const instagramUA = "Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP4A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 Instagram 360.0.0.0";
+
+  assert.equal(detectInAppBrowser(safariUA), null);
+  assert.deepEqual(detectInAppBrowser(lineUA), { kind: "line" });
+  assert.deepEqual(detectInAppBrowser(instagramUA), { kind: "instagram" });
+
+  assert.equal(
+    buildExternalBrowserURL("https://beyond-media.art/ar?card=adam", detectInAppBrowser(lineUA)),
+    "https://beyond-media.art/ar?card=adam&openExternalBrowser=1"
+  );
+  assert.equal(buildExternalBrowserURL("https://beyond-media.art/ar", detectInAppBrowser(instagramUA)), null);
+  assert.equal(buildExternalBrowserURL("javascript:alert(1)", { kind: "line" }), null);
+
+  const denied = Object.assign(new Error("Denied"), { name: "NotAllowedError" });
+  assert.equal(classifyCameraError(denied, safariUA), "permissionDenied");
+  assert.equal(classifyCameraError(denied, lineUA), "inAppBrowserBlocked");
+  assert.equal(classifyCameraError(Object.assign(new Error("Busy"), { name: "NotReadableError" }), safariUA), "cameraBusy");
+  assert.equal(classifyCameraError(Object.assign(new Error("Missing"), { name: "OverconstrainedError" }), safariUA), "noCameraFound");
+  assert.equal(classifyCameraError(new Error("Unexpected"), safariUA), "cameraFailed");
+});
+
+test("requestARCamera preserves synchronous invocation, constraint fallback, busy backoff, timeout, and cancellation", async () => {
+  assert.deepEqual(await requestARCamera({ isSecureContext: false }).promise, {
+    ok: false,
+    reason: "cameraRequiresSecureOrigin",
+  });
+  assert.deepEqual(await requestARCamera({ isSecureContext: true, getUserMedia: undefined, userAgent: "Line/15.0" }).promise, {
+    ok: false,
+    reason: "inAppBrowserBlocked",
+  });
+
+  // 1. OverconstrainedError falls back to generic video constraints
+  const constraintsSeen = [];
+  const fallbackStream = { getTracks: () => [{ stop() {} }] };
+  const overconstrainedOutcome = await requestARCamera({
+    isSecureContext: true,
+    userAgent: "Safari/604.1",
+    getUserMedia(constraints) {
+      constraintsSeen.push(constraints);
+      if (constraintsSeen.length === 1) {
+        return Promise.reject(Object.assign(new Error("No rear cam"), { name: "OverconstrainedError" }));
+      }
+      return Promise.resolve(fallbackStream);
+    },
+  }).promise;
+  assert.equal(constraintsSeen.length, 2);
+  assert.deepEqual(constraintsSeen[1], { audio: false, video: true });
+  assert.deepEqual(overconstrainedOutcome, { ok: true, stream: fallbackStream });
+
+  // 2. NotReadableError retries once after 350ms when QR-scanner releases camera hardware
+  const timers = [];
+  let attempts = 0;
+  let syncInvoked = false;
+  const recoveredStream = { getTracks: () => [{ stop() {} }] };
+  const busyRecovery = requestARCamera({
+    isSecureContext: true,
+    userAgent: "Safari/604.1",
+    schedule(fn, delay) {
+      const entry = { fn, delay, cleared: false };
+      timers.push(entry);
+      return entry;
+    },
+    cancel(entry) { entry.cleared = true; },
+    getUserMedia() {
+      syncInvoked = true;
+      attempts += 1;
+      if (attempts === 1) {
+        return Promise.reject(Object.assign(new Error("Hardware locked"), { name: "NotReadableError" }));
+      }
+      return Promise.resolve(recoveredStream);
+    },
+  });
+  // Verify synchronous invocation inside click gesture before any microtask ticks
+  assert.equal(syncInvoked, true);
+  await Promise.resolve();
+  await Promise.resolve();
+  const retryTimer = timers.find((entry) => entry.delay === 350);
+  assert.ok(retryTimer);
+  retryTimer.fn();
+  assert.deepEqual(await busyRecovery.promise, { ok: true, stream: recoveredStream });
+
+  // 3. Cancellation and prompt timeout stop late-arriving hardware tracks
+  let resolveHung;
+  let stoppedLateTracks = 0;
+  const hungTimers = [];
+  const hungRequest = requestARCamera({
+    isSecureContext: true,
+    userAgent: "Safari/604.1",
+    schedule(fn, delay) {
+      const entry = { fn, delay };
+      hungTimers.push(entry);
+      return entry;
+    },
+    cancel() {},
+    getUserMedia: () => new Promise((resolve) => { resolveHung = resolve; }),
+  });
+  hungTimers.find((entry) => entry.delay === 12000).fn();
+  assert.deepEqual(await hungRequest.promise, { ok: false, reason: "cameraTimeout" });
+  resolveHung({ getTracks: () => [{ stop() { stoppedLateTracks += 1; } }] });
+  await Promise.resolve();
+  assert.equal(stoppedLateTracks, 1);
+
+  let resolveCancelled;
+  let stoppedCancelledTracks = 0;
+  const cancelledRequest = requestARCamera({
+    isSecureContext: true,
+    userAgent: "Safari/604.1",
+    getUserMedia: () => new Promise((resolve) => { resolveCancelled = resolve; }),
+  });
+  cancelledRequest.cancel();
+  resolveCancelled({ getTracks: () => [{ stop() { stoppedCancelledTracks += 1; } }] });
+  assert.deepEqual(await cancelledRequest.promise, { ok: false, reason: "cancelled" });
+  assert.equal(stoppedCancelledTracks, 1);
+});
