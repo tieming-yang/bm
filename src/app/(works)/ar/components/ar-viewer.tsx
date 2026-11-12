@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { XIcon } from "lucide-react";
 import Loading from "@/app/loading";
 import { ContentState } from "@/components/ui/content-state";
-import { Button } from "@/components/ui/button";
 import useTranslation from "@/hooks/use-translation";
 import { startARSession, type ARScene, type ARStartupStatus } from "@/lib/ar/session";
 import { AR } from "../data";
@@ -28,8 +28,6 @@ export default function ARViewer({
 
   useEffect(() => {
     let active = true;
-    setLibrariesReady(false);
-    setStatus("loadingLibraries");
     void (async () => {
       try {
         await import("aframe");
@@ -51,28 +49,82 @@ export default function ARViewer({
 
   return (
     <div className="fixed inset-0 z-(--layer-dialog) overflow-hidden text-white bg-black" role="region" aria-label={t("ar.page.title")}>
-      {librariesReady && !failed && <ARCameraAttempt key={attempt} arData={arData} targetURL={targetURL} onStatus={setStatus} />}
+      {librariesReady && !failed && <ARCameraAttempt key={attempt} arData={arData} targetURL={targetURL} onStatus={setStatus} onExit={onExit} />}
       {failed ? (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-background px-5">
-          <ContentState kind="error" title={t(`ar.viewer.status.${status}`, { origin: typeof window === "undefined" ? "" : window.location.origin })} onRetry={() => setAttempt((value) => value + 1)} />
-        </div>
+        <>
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-background px-5 pb-24">
+            <ContentState
+              kind="error"
+              title={t(`ar.viewer.status.${status}`, { origin: typeof window === "undefined" ? "" : window.location.origin })}
+              onRetry={() => {
+                setLibrariesReady(false);
+                setStatus("loadingLibraries");
+                setAttempt((value) => value + 1);
+              }}
+            />
+          </div>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+            <div className="pointer-events-auto flex items-center rounded-full border border-white/15 bg-[#131313]/90 p-1.5 shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+              <button
+                type="button"
+                onClick={onExit}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 text-xs font-medium text-white transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary"
+              >
+                <XIcon size={15} aria-hidden="true" />
+                <span>{t("ar.viewer.actions.exit")}</span>
+              </button>
+            </div>
+          </div>
+        </>
       ) : status !== "targetUnlocked" && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 px-6 pointer-events-none">
-          {status === "pointAtTarget" ? <div className="h-60 w-60 rounded-3xl border-2 border-white/60" aria-hidden="true" /> : <Loading />}
-          <p role="status" className="max-w-sm rounded-2xl bg-black/70 px-4 py-3 text-center text-sm">{t(`ar.viewer.status.${status}`)}</p>
-        </div>
+        <>
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-6 pb-20">
+            {status === "pointAtTarget" ? (
+              <div className="relative h-56 w-56 rounded-3xl border border-white/25 bg-white/[0.02]" aria-hidden="true">
+                <div className="absolute -top-0.5 -left-0.5 h-6 w-6 rounded-tl-2xl border-t-2 border-l-2 border-[#f1d7a4]" />
+                <div className="absolute -top-0.5 -right-0.5 h-6 w-6 rounded-tr-2xl border-t-2 border-r-2 border-[#f1d7a4]" />
+                <div className="absolute -bottom-0.5 -left-0.5 h-6 w-6 rounded-bl-2xl border-b-2 border-l-2 border-[#f1d7a4]" />
+                <div className="absolute -bottom-0.5 -right-0.5 h-6 w-6 rounded-br-2xl border-b-2 border-r-2 border-[#f1d7a4]" />
+              </div>
+            ) : (
+              <Loading />
+            )}
+          </div>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center bg-linear-to-t from-black/80 via-black/35 to-transparent px-3 pt-8 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+            <div className="pointer-events-auto flex max-w-full items-center gap-3 rounded-full border border-white/15 bg-[#131313]/90 py-1.5 pr-1.5 pl-4 shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-[#f1d7a4] animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+              <p role="status" className="text-xs text-white/90 sm:text-sm">{t(`ar.viewer.status.${status}`)}</p>
+              <button
+                type="button"
+                onClick={onExit}
+                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3.5 text-xs font-medium text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary"
+              >
+                <XIcon size={15} aria-hidden="true" />
+                <span>{t("ar.viewer.actions.exit")}</span>
+              </button>
+            </div>
+          </div>
+        </>
       )}
-      <Button type="button" variant="outline" className="absolute top-5 right-5 z-40" onClick={onExit}>{t("ar.viewer.actions.exit")}</Button>
     </div>
   );
 }
 
-function ARCameraAttempt({ arData: initialData, targetURL: initialTargetURL, onStatus }: { arData: AR; targetURL: string; onStatus: (status: ViewerStatus) => void }) {
+function ARCameraAttempt({
+  arData: initialData,
+  targetURL: initialTargetURL,
+  onStatus,
+  onExit,
+}: {
+  arData: AR;
+  targetURL: string;
+  onStatus: (status: ViewerStatus) => void;
+  onExit: () => void;
+}) {
   const [{ arData, targetURL }] = useState(() => ({ arData: initialData, targetURL: initialTargetURL }));
   const sceneRef = useRef<ARScene | null>(null);
   const targetRefs = useRef<(HTMLElement | null)[]>([]);
   const [activeTargetIndex, setActiveTargetIndex] = useState<number | null>(null);
-  const { t } = useTranslation("ar");
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -82,7 +134,7 @@ function ARCameraAttempt({ arData: initialData, targetURL: initialTargetURL, onS
     const cleanups = targetRefs.current.map((target, index) => {
       if (!target) return () => {};
       const found = () => {
-        if (!active) return;
+        if (!active || !arData.items[index]) return;
         setActiveTargetIndex(index);
         onStatus("targetUnlocked");
       };
@@ -114,8 +166,22 @@ function ARCameraAttempt({ arData: initialData, targetURL: initialTargetURL, onS
         ref: (element: HTMLElement | null) => { targetRefs.current[index] = element; },
         "mindar-image-target": `targetIndex: ${index}`,
       })))}
-      {item && <ModelOverlay key={item.modelId} modelURL={getR2URL(item.modelPath)} title={item.title} titleZh={item.titleZh} videoURL={item.videoPath ? getR2URL(item.videoPath) : undefined} audioURL={item.audioPath ? getR2URL(item.audioPath) : undefined} audioZhURL={item.audioPathZh ? getR2URL(item.audioPathZh) : undefined} />}
-      {item && <Button type="button" className="absolute bottom-20 right-5 z-30" onClick={() => { setActiveTargetIndex(null); onStatus("pointAtTarget"); }}>{t("ar.viewer.actions.rescan")}</Button>}
+      {item && (
+        <ModelOverlay
+          key={item.modelId}
+          modelURL={getR2URL(item.modelPath)}
+          title={item.title}
+          titleZh={item.titleZh}
+          videoURL={item.videoPath ? getR2URL(item.videoPath) : undefined}
+          audioURL={item.audioPath ? getR2URL(item.audioPath) : undefined}
+          audioZhURL={item.audioPathZh ? getR2URL(item.audioPathZh) : undefined}
+          onRescan={() => {
+            setActiveTargetIndex(null);
+            onStatus("pointAtTarget");
+          }}
+          onExit={onExit}
+        />
+      )}
       <style jsx global>{`
         .ar-camera-stage > video {
           position: absolute !important;

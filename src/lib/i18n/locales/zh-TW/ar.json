@@ -42,11 +42,14 @@
     "viewer": {
       "actions": {
         "exit": "離開 AR",
+        "exitShort": "離開",
         "play": "播放旁白",
         "pause": "暫停旁白",
         "stop": "停止旁白",
         "tryAgain": "再試一次",
         "rescan": "重新掃描",
+        "modelMode": "3D 模型",
+        "videoMode": "故事影片",
         "showModel": "觀看 3D 模型",
         "showVideo": "觀看影片",
         "toggleTitleLanguage": "切換人物名稱與旁白語言"

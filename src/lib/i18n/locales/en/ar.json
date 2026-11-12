@@ -42,11 +42,14 @@
     "viewer": {
       "actions": {
         "exit": "Exit AR",
+        "exitShort": "Exit",
         "play": "Play narration",
         "pause": "Pause narration",
         "stop": "Stop narration",
         "tryAgain": "Try Again",
         "rescan": "Rescan",
+        "modelMode": "3D",
+        "videoMode": "Video",
         "showModel": "Show 3D model",
         "showVideo": "Show video",
         "toggleTitleLanguage": "Switch the character name and narration language"

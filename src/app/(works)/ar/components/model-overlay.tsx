@@ -4,11 +4,10 @@ import toTitle from "@/utils/to-title";
 import { Center, useGLTF } from "@react-three/drei";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { BoxIcon, PlayIcon } from "lucide-react";
+import { BoxIcon, FilmIcon, GlobeIcon, PauseIcon, PlayIcon, ScanIcon, XIcon } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
 import type { Group } from "three";
 import useTranslation from "@/hooks/use-translation";
-import { Button } from "@/components/ui/button";
 import { bindNarration, type NarrationStatus } from "@/lib/ar/narration";
 
 type ModelOverlayProps = {
@@ -18,6 +17,8 @@ type ModelOverlayProps = {
   videoURL?: string;
   audioURL?: string;
   audioZhURL?: string;
+  onRescan?: () => void;
+  onExit?: () => void;
 };
 
 const MODEL_FACE_USER_Y_ROTATION = -Math.PI / 2;
@@ -29,13 +30,16 @@ export default function ModelOverlay({
   videoURL,
   audioURL,
   audioZhURL,
+  onRescan,
+  onExit,
 }: ModelOverlayProps) {
-  const [showVideo, setShowVideo] = useState(false);
   const hasVideo = typeof videoURL === "string" && videoURL.trim().length > 0;
-
-  useEffect(() => {
-    setShowVideo(false);
-  }, [modelURL, videoURL]);
+  const mediaKey = `${modelURL}|${videoURL ?? ""}`;
+  const [videoSelection, setVideoSelection] = useState<{ key: string; show: boolean }>({
+    key: mediaKey,
+    show: false,
+  });
+  const showVideo = hasVideo && videoSelection.key === mediaKey && videoSelection.show;
 
   return (
     <>
@@ -44,20 +48,18 @@ export default function ModelOverlay({
       ) : (
         <FigureModel modelURL={modelURL} />
       )}
-      <TitleOverlay
+      <OverlayHUD
         key={modelURL}
-        modelURL={modelURL}
         title={title}
         titleZh={titleZh}
         audioURL={audioURL}
         audioZhURL={audioZhURL}
+        hasVideo={hasVideo}
+        showVideo={showVideo}
+        onSelectVideo={(nextShowVideo) => setVideoSelection({ key: mediaKey, show: nextShowVideo })}
+        onRescan={onRescan}
+        onExit={onExit}
       />
-      {hasVideo ? (
-        <VideoToggleButton
-          showVideo={showVideo}
-          onClick={() => setShowVideo((current) => !current)}
-        />
-      ) : null}
     </>
   );
 }
@@ -198,43 +200,56 @@ function OverlayVideo({ videoURL }: { videoURL: string }) {
   );
 }
 
-function TitleOverlay({
-  modelURL,
+function OverlayHUD({
   title,
   titleZh,
   audioURL,
   audioZhURL,
+  hasVideo,
+  showVideo,
+  onSelectVideo,
+  onRescan,
+  onExit,
 }: {
-  modelURL: string;
   title: string;
   titleZh?: string;
   audioURL?: string;
   audioZhURL?: string;
+  hasVideo: boolean;
+  showVideo: boolean;
+  onSelectVideo: (show: boolean) => void;
+  onRescan?: () => void;
+  onExit?: () => void;
 }) {
   const { t, currentLanguage } = useTranslation("ar");
   const reducedMotion = useReducedMotion();
   const appLanguage = currentLanguage === "zh-TW" ? "zh-TW" : "en";
-  const [language, setLanguage] = useState(appLanguage);
+  const [languageOverride, setLanguageOverride] = useState<{
+    base: "en" | "zh-TW";
+    value: "en" | "zh-TW";
+  } | null>(null);
+  const language = languageOverride?.base === appLanguage ? languageOverride.value : appLanguage;
   const showTitleZh = language === "zh-TW";
   const source = showTitleZh ? audioZhURL : audioURL;
-  const [shouldBounce, setShouldBounce] = useState(true);
-  const [audioStatus, setAudioStatus] = useState<NarrationStatus | "unavailable">(() => source ? "loading" : "unavailable");
+  const [audioStatus, setAudioStatus] = useState<NarrationStatus>(() =>
+    source ? "loading" : "paused"
+  );
   const audioRef = useRef<HTMLAudioElement>(null);
   const transportRef = useRef<ReturnType<typeof bindNarration> | null>(null);
   const playingIntentRef = useRef(true);
   const displayedTitle = showTitleZh && titleZh ? titleZh : toTitle(title);
 
-  useEffect(() => { setLanguage(appLanguage); }, [appLanguage]);
   useEffect(() => {
     const audio = audioRef.current;
-    if (!source || !audio) {
-      setAudioStatus("unavailable");
-      return;
-    }
-    const transport = bindNarration(audio, (next) => {
-      setAudioStatus(next);
-      if (["blocked", "failed", "ended"].includes(next)) playingIntentRef.current = false;
-    }, playingIntentRef.current);
+    if (!source || !audio) return;
+    const transport = bindNarration(
+      audio,
+      (next) => {
+        setAudioStatus(next);
+        if (["blocked", "failed", "ended"].includes(next)) playingIntentRef.current = false;
+      },
+      playingIntentRef.current
+    );
     transportRef.current = transport;
     return () => {
       transportRef.current = null;
@@ -242,63 +257,186 @@ function TitleOverlay({
     };
   }, [source]);
 
-  const isPlaying = audioStatus === "playing" || audioStatus === "loading";
-  const message = audioStatus === "unavailable" ? "audioUnavailable" : audioStatus === "blocked" ? "audioBlocked" : audioStatus === "failed" ? "audioFailed" : null;
+  const effectiveAudioStatus: NarrationStatus | "unavailable" = !source
+    ? "unavailable"
+    : audioStatus;
+  const isPlaying = effectiveAudioStatus === "playing" || effectiveAudioStatus === "loading";
+  const message =
+    effectiveAudioStatus === "unavailable"
+      ? "audioUnavailable"
+      : effectiveAudioStatus === "blocked"
+        ? "audioBlocked"
+        : effectiveAudioStatus === "failed"
+          ? "audioFailed"
+          : null;
+  const inSession = Boolean(onExit || onRescan);
 
   return (
-    <div className="absolute inset-x-0 z-20 flex justify-center px-4 pointer-events-none top-20">
-      <div className="flex flex-col items-center max-w-md gap-3 text-center">
-        <button
-          type="button"
-          aria-label={t("ar.viewer.actions.toggleTitleLanguage")}
-          aria-pressed={showTitleZh}
-          className={`relative pointer-events-auto min-h-16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary focus-visible:ring-offset-2 focus-visible:ring-offset-background md:min-h-24 ${shouldBounce && !reducedMotion ? "animate-bounce" : ""}`}
-          style={{ perspective: 1200 }}
-          onClick={() => { setLanguage(showTitleZh ? "en" : "zh-TW"); setShouldBounce(false); }}
-        >
+    <>
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col items-center bg-linear-to-b from-black/65 via-black/20 to-transparent px-4 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] pb-8 text-center">
+        <div className="max-w-md" style={{ perspective: 1200 }}>
           <AnimatePresence initial={false} mode="wait">
             <motion.span
               key={`${language}-${displayedTitle}`}
-              initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 16, rotateX: -18, filter: "blur(8px)" }}
+              initial={
+                reducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 0, y: 16, rotateX: -18, filter: "blur(8px)" }
+              }
               animate={{ opacity: 1, y: 0, rotateX: 0, filter: "blur(0px)" }}
-              exit={reducedMotion ? { opacity: 1 } : { opacity: 0, y: -16, rotateX: 18, filter: "blur(6px)" }}
+              exit={
+                reducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 0, y: -16, rotateX: 18, filter: "blur(6px)" }
+              }
               transition={{ duration: reducedMotion ? 0 : 0.35, ease: [0.22, 1, 0.36, 1] }}
-              className={showTitleZh ? "block text-4xl font-chinese md:text-6xl" : "block text-4xl font-semibold tracking-[0.12em] uppercase text-white md:text-6xl"}
-              style={{ transformOrigin: "50% 50%", textShadow: "0 1px 0 rgba(241,215,164,0.85), 0 2px 0 rgba(152,166,138,0.72), 0 3px 0 rgba(19,19,19,0.9), 0 14px 28px rgba(0,0,0,0.45)" }}
-            >{displayedTitle}</motion.span>
+              className={
+                showTitleZh
+                  ? "block font-chinese text-4xl text-white md:text-6xl"
+                  : "block text-3xl font-semibold tracking-[0.14em] text-white uppercase md:text-5xl"
+              }
+              style={{
+                transformOrigin: "50% 50%",
+                textShadow:
+                  "0 1px 0 rgba(241,215,164,0.85), 0 2px 0 rgba(152,166,138,0.72), 0 3px 0 rgba(19,19,19,0.9), 0 14px 28px rgba(0,0,0,0.45)",
+              }}
+            >
+              {displayedTitle}
+            </motion.span>
           </AnimatePresence>
-        </button>
-        <div className="flex flex-wrap justify-center gap-2 pointer-events-auto rounded-2xl bg-black/70 p-2">
-          <Button type="button" size="sm" disabled={!source} aria-busy={audioStatus === "loading"} onClick={() => {
-            setShouldBounce(false);
-            playingIntentRef.current = !isPlaying;
-            if (isPlaying) transportRef.current?.pause(); else void transportRef.current?.play();
-          }}>{isPlaying ? t("ar.viewer.actions.pause") : t("ar.viewer.actions.play")}</Button>
-          <Button type="button" size="sm" variant="outline" disabled={!source || audioStatus === "stopped"} onClick={() => {
-            playingIntentRef.current = false;
-            transportRef.current?.stop();
-          }}>{t("ar.viewer.actions.stop")}</Button>
         </div>
-        {message && <p role="status" className="rounded-2xl bg-black/80 px-3 py-2 text-sm">{t(`ar.viewer.status.${message}`)}</p>}
-        <audio ref={audioRef} key={source ?? "unavailable"} src={source} className="hidden" preload="auto" />
       </div>
-    </div>
-  );
-}
 
-function VideoToggleButton({ showVideo, onClick }: { showVideo: boolean; onClick: () => void }) {
-  const { t } = useTranslation("ar");
-  return (
-    <div className="absolute z-30 bottom-20 left-5">
-      <button
-        type="button"
-        aria-label={showVideo ? t("ar.viewer.actions.showModel") : t("ar.viewer.actions.showVideo")}
-        className="pointer-events-auto inline-flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white shadow-[0_12px_28px_rgba(0,0,0,0.35)] backdrop-blur-sm transition hover:bg-black/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary focus-visible:ring-offset-2 focus-visible:ring-offset-black"
-        onClick={onClick}
+      <div
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2 bg-linear-to-t from-black/80 via-black/35 to-transparent px-3 pt-8 ${
+          inSession
+            ? "pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]"
+            : "pb-[calc(var(--navigation-height)+0.5rem)]"
+        }`}
       >
-        {showVideo ? <BoxIcon size={20} /> : <PlayIcon size={20} />}
-      </button>
-    </div>
+        {message ? (
+          <p
+            role="status"
+            className="max-w-sm rounded-full border border-[#f1d7a4]/35 bg-[#131313]/90 px-3.5 py-1.5 text-center text-xs text-[#f1d7a4] backdrop-blur-md"
+          >
+            {t(`ar.viewer.status.${message}`)}
+          </p>
+        ) : null}
+
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+          {hasVideo ? (
+            <div
+              role="group"
+              className="inline-flex items-center rounded-full border border-white/15 bg-[#131313]/80 p-0.5 backdrop-blur-xl"
+            >
+              <button
+                type="button"
+                aria-label={t("ar.viewer.actions.showModel")}
+                aria-pressed={!showVideo}
+                onClick={() => onSelectVideo(false)}
+                className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary ${
+                  !showVideo
+                    ? "bg-white font-semibold text-[#131313]"
+                    : "font-medium text-white/75 hover:text-white"
+                }`}
+              >
+                <BoxIcon size={14} aria-hidden="true" />
+                <span>{t("ar.viewer.actions.modelMode")}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={t("ar.viewer.actions.showVideo")}
+                aria-pressed={showVideo}
+                onClick={() => onSelectVideo(true)}
+                className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary ${
+                  showVideo
+                    ? "bg-white font-semibold text-[#131313]"
+                    : "font-medium text-white/75 hover:text-white"
+                }`}
+              >
+                <FilmIcon size={14} aria-hidden="true" />
+                <span>{t("ar.viewer.actions.videoMode")}</span>
+              </button>
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            aria-label={t("ar.viewer.actions.toggleTitleLanguage")}
+            aria-pressed={showTitleZh}
+            onClick={() =>
+              setLanguageOverride({ base: appLanguage, value: showTitleZh ? "en" : "zh-TW" })
+            }
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-white/15 bg-[#131313]/80 px-3 py-1.5 text-xs font-medium text-white/90 backdrop-blur-xl transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary"
+          >
+            <GlobeIcon size={13} aria-hidden="true" />
+            <span className={!showTitleZh ? "font-semibold text-white" : "text-white/55"}>EN</span>
+            <span className="text-white/35" aria-hidden="true">
+              ·
+            </span>
+            <span className={showTitleZh ? "font-semibold text-white" : "text-white/55"}>繁</span>
+          </button>
+        </div>
+
+        <div className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full border border-white/15 bg-[#131313]/90 p-1.5 shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+          {onExit ? (
+            <>
+              <button
+                type="button"
+                aria-label={t("ar.viewer.actions.exit")}
+                onClick={onExit}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary"
+              >
+                <XIcon size={15} aria-hidden="true" />
+                <span>{t("ar.viewer.actions.exitShort")}</span>
+              </button>
+              <div className="h-5 w-px shrink-0 bg-white/15" aria-hidden="true" />
+            </>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={!source}
+            aria-busy={effectiveAudioStatus === "loading"}
+            onClick={() => {
+              playingIntentRef.current = !isPlaying;
+              if (isPlaying) transportRef.current?.pause();
+              else void transportRef.current?.play();
+            }}
+            className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[#98a68a] px-4 text-xs font-semibold text-[#131313] shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)] transition hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary disabled:pointer-events-none disabled:opacity-40"
+          >
+            {isPlaying ? (
+              <PauseIcon size={14} aria-hidden="true" />
+            ) : (
+              <PlayIcon size={14} aria-hidden="true" />
+            )}
+            <span>{isPlaying ? t("ar.viewer.actions.pause") : t("ar.viewer.actions.play")}</span>
+          </button>
+
+          {onRescan ? (
+            <>
+              <div className="h-5 w-px shrink-0 bg-white/15" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={onRescan}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[#f1d7a4]/35 bg-[#f1d7a4]/15 px-3.5 text-xs font-medium text-[#f1d7a4] transition hover:bg-[#f1d7a4]/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary"
+              >
+                <ScanIcon size={14} aria-hidden="true" />
+                <span>{t("ar.viewer.actions.rescan")}</span>
+              </button>
+            </>
+          ) : null}
+        </div>
+
+        <audio
+          ref={audioRef}
+          key={source ?? "unavailable"}
+          src={source}
+          className="hidden"
+          preload="auto"
+        />
+      </div>
+    </>
   );
 }
 

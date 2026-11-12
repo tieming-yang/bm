@@ -194,7 +194,7 @@ test("paused intent does not autoplay a newly selected clip", () => {
 });
 
 for (const language of ["en", "zh-TW"]) {
-  test(`AR narration uses ${language} and exposes controls with reduced motion`, async () => {
+  test(`AR narration uses ${language} and exposes bottom dock controls with reduced motion`, async () => {
     const messages = JSON.parse(readFileSync(new URL(`../src/lib/i18n/locales/${language}/ar.json`, import.meta.url), "utf8"));
     const instance = i18next.createInstance();
     await instance.init({ lng: language, resources: { [language]: { ar: messages } } });
@@ -204,18 +204,56 @@ for (const language of ["en", "zh-TW"]) {
       "@react-three/fiber": { Canvas: () => null, useFrame() {} },
       "framer-motion": { useReducedMotion: () => true, AnimatePresence: ({ children }) => children, motion: { span: ({ children, className }) => React.createElement("span", { className }, children) } },
       "@/hooks/use-translation": { __esModule: true, default: () => ({ t: instance.getFixedT(language, "ar"), currentLanguage: language }) },
-      "@/components/ui/button": { Button: ({ children, disabled }) => React.createElement("button", { disabled }, children) },
       "@/lib/ar/narration": { bindNarration },
     }).default;
-    const markup = renderToStaticMarkup(React.createElement(Overlay, { modelURL: "/model.glb", title: "Adam", titleZh: "亞當", audioURL: "/english.mp3", audioZhURL: "/chinese.mp3" }));
-    assert.match(markup, language === "en" ? /src="\/english.mp3"/ : /src="\/chinese.mp3"/);
-    assert.ok(markup.includes(messages.ar.viewer.actions.pause));
-    assert.ok(markup.includes(messages.ar.viewer.actions.stop));
-    assert.doesNotMatch(markup, /animate-bounce/);
+
+    const standaloneMarkup = renderToStaticMarkup(React.createElement(Overlay, { modelURL: "/model.glb", title: "Adam", titleZh: "亞當", audioURL: "/english.mp3", audioZhURL: "/chinese.mp3" }));
+    assert.match(standaloneMarkup, language === "en" ? /src="\/english.mp3"/ : /src="\/chinese.mp3"/);
+    assert.ok(standaloneMarkup.includes(messages.ar.viewer.actions.pause));
+    assert.ok(standaloneMarkup.includes(messages.ar.viewer.actions.toggleTitleLanguage));
+    assert.equal(standaloneMarkup.includes(messages.ar.viewer.actions.stop), false);
+    assert.equal(standaloneMarkup.includes(messages.ar.viewer.actions.showVideo), false);
+    assert.equal(standaloneMarkup.includes(messages.ar.viewer.actions.rescan), false);
+    assert.equal(standaloneMarkup.includes(messages.ar.viewer.actions.exit), false);
+    assert.doesNotMatch(standaloneMarkup, /animate-bounce/);
+
+    const sessionMarkup = renderToStaticMarkup(React.createElement(Overlay, {
+      modelURL: "/model.glb",
+      videoURL: "/story.mp4",
+      title: "Adam",
+      titleZh: "亞當",
+      audioURL: "/english.mp3",
+      audioZhURL: "/chinese.mp3",
+      onRescan: () => {},
+      onExit: () => {},
+    }));
+    assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.showModel));
+    assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.showVideo));
+    assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.exit));
+    assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.exitShort));
+    assert.ok(sessionMarkup.includes(messages.ar.viewer.actions.rescan));
+
     if (language === "zh-TW") {
       const missing = renderToStaticMarkup(React.createElement(Overlay, { modelURL: "/model.glb", title: "Adam", audioURL: "/english.mp3" }));
       assert.ok(missing.includes(messages.ar.viewer.status.audioUnavailable));
       assert.doesNotMatch(missing, /src="\/english.mp3"/);
     }
+
+    const Viewer = loadSourceModule("src/app/(works)/ar/components/ar-viewer.tsx", {
+      "@/app/loading": { __esModule: true, default: () => React.createElement("span", null, "loading") },
+      "@/components/ui/content-state": { ContentState: ({ title }) => React.createElement("p", { role: "alert" }, title) },
+      "@/hooks/use-translation": { __esModule: true, default: () => ({ t: instance.getFixedT(language, "ar"), currentLanguage: language }) },
+      "@/lib/ar/session": { startARSession },
+      "@/utils/get-r2-path": { getR2URL: (p) => p },
+      "./model-overlay": { __esModule: true, default: () => null },
+    }).default;
+    const viewerMarkup = renderToStaticMarkup(React.createElement(Viewer, {
+      arData: { id: "ar-1", title: "Bible AR", description: "", version: "1", targetsPath: "/targets.mind", items: [] },
+      targetURL: "/targets.mind",
+      onExit: () => {},
+    }));
+    assert.ok(viewerMarkup.includes(messages.ar.viewer.status.loadingLibraries));
+    assert.ok(viewerMarkup.includes(messages.ar.viewer.actions.exit));
+    assert.doesNotMatch(viewerMarkup, /top-5\s+right-5/);
   });
 }
