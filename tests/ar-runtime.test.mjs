@@ -6,7 +6,9 @@ import { readFileSync } from "node:fs";
 import i18next from "i18next";
 import { loadSourceModule } from "./helpers/source-module.mjs";
 
-const { startARSession } = loadSourceModule("src/lib/ar/session.ts");
+const { startARSession, disposeARController } = loadSourceModule("src/lib/ar/session.ts", {
+  "./camera": loadSourceModule("src/lib/ar/camera.ts"),
+});
 const { bindNarration } = loadSourceModule("src/lib/ar/narration.ts");
 const {
   detectInAppBrowser,
@@ -41,115 +43,414 @@ function events() {
   };
 }
 
-function camera({ loaded = true, throwOnStop = false } = {}) {
+function sessionHarness({
+  autoplayBlocked = false,
+  initialReadyState = 2,
+  videoWidth = 1280,
+  videoHeight = 720,
+  throwOnDispose = false,
+  throwOnTargetsDecode = false,
+  throwOnWarmup = false,
+} = {}) {
   let stream = null;
+  let paused = autoplayBlocked;
+  let trackState = "live";
   let trackStops = 0;
-  let controllerStops = 0;
-  let starts = 0;
-  let frames = 0;
+  let controllerDisposes = 0;
+  let stopProcessCalls = 0;
+  let processCalls = 0;
+  let targetFetches = 0;
+  let engineLoads = 0;
+  let tensorDisposes = 0;
+  const disposedDataIds = [];
   const statuses = [];
+  const foundTargets = [];
   const timers = new Map();
-  const microtasks = [];
-  const video = { ...events(), readyState: 0, pause() {}, remove() {} };
-  Object.defineProperty(video, "srcObject", { configurable: true, get: () => stream, set: (value) => { stream = value; } });
-  const system = {
-    video,
-    start() { starts++; },
-    stop() { controllerStops++; if (throwOnStop) throw new Error("Partial SDK teardown"); },
-  };
-  const scene = { ...events(), hasLoaded: loaded, systems: { "mindar-image-system": system } };
-  const effects = {
-    schedule(fn, delay) { assert.equal(delay, 30000); const id = {}; timers.set(id, fn); return id; },
-    cancel(id) { timers.delete(id); },
-    microtask(fn) { microtasks.push(fn); },
-  };
-  const cleanup = startARSession(scene, (value) => statuses.push(value), effects);
-  return {
-    scene, system, video, statuses, timers, cleanup,
-    grant() {
-      video.addEventListener("loadedmetadata", () => { system.controller = { processVideo() { frames++; }, stopProcessVideo() {}, dispose() {} }; });
-      video.srcObject = { getTracks: () => [{ stop() { trackStops++; } }] };
-      if (video.srcObject) video.emit("loadedmetadata");
-      while (microtasks.length) microtasks.shift()();
+  const constructorCalls = [];
+
+  const track = {
+    ...events(),
+    get readyState() { return trackState; },
+    stop() {
+      trackState = "ended";
+      trackStops += 1;
     },
-    flush() { while (microtasks.length) microtasks.shift()(); },
-    starts: () => starts, stops: () => controllerStops, trackStops: () => trackStops, frames: () => frames,
+  };
+
+  let resolveCamera;
+  let cameraCancelled = false;
+  const cameraRequest = {
+    promise: new Promise((resolve) => { resolveCamera = resolve; }),
+    cancel() { cameraCancelled = true; },
+  };
+
+  let resolveEngine;
+  let rejectEngine;
+  let resolveTargets;
+  let rejectTargets;
+  let resolveWarmup;
+  let rejectWarmup;
+  let lastController = null;
+  let onUpdateCallback = null;
+
+  const tempDataId = { id: "temp-pixel-tex" };
+  const canvas = { width: videoWidth, height: videoHeight };
+  const makeTensor = () => ({ dispose() { tensorDisposes += 1; } });
+
+  function FakeController(options) {
+    constructorCalls.push(options);
+    onUpdateCallback = options.onUpdate;
+    this.inputLoader = {
+      tempPixelHandle: { dataId: tempDataId },
+      context: { canvas },
+    };
+    this.tracker = {
+      featurePointsListT: [makeTensor(), makeTensor()],
+      imagePixelsListT: [makeTensor()],
+      imagePropertiesListT: [makeTensor()],
+    };
+    this.cropDetector = {
+      detector: {
+        tensorCaches: { octave0: makeTensor(), octave1: [makeTensor()] },
+      },
+    };
+    this.addImageTargetsFromBuffer = (buffer) => {
+      if (throwOnTargetsDecode) throw new Error("Corrupt .mind msgpack");
+      assert.ok(buffer.byteLength > 0);
+      return { dimensions: [[512, 512]] };
+    };
+    this.dummyRun = () => {
+      if (throwOnWarmup) return Promise.reject(new Error("WebGL shader compile failed"));
+      return new Promise((resolve, reject) => {
+        resolveWarmup = resolve;
+        rejectWarmup = reject;
+      });
+    };
+    this.processVideo = () => { processCalls += 1; };
+    this.stopProcessVideo = () => { stopProcessCalls += 1; };
+    this.dispose = () => {
+      controllerDisposes += 1;
+      if (throwOnDispose) throw new Error("Partial SDK teardown");
+    };
+    lastController = this;
+  }
+
+  let allowNextPlay = !autoplayBlocked;
+  const attrs = new Map();
+  const video = {
+    ...events(),
+    readyState: initialReadyState,
+    videoWidth,
+    videoHeight,
+    width: 0,
+    height: 0,
+    muted: false,
+    defaultMuted: false,
+    playsInline: false,
+    autoplay: false,
+    get paused() { return paused; },
+    setAttribute(name, value) { attrs.set(name, value); },
+    getAttribute(name) { return attrs.get(name); },
+    pause() { paused = true; },
+    play() {
+      if (!allowNextPlay) {
+        paused = true;
+        return Promise.reject(Object.assign(new Error("Low Power Mode"), { name: "NotAllowedError" }));
+      }
+      paused = false;
+      return Promise.resolve();
+    },
+  };
+  Object.defineProperty(video, "srcObject", {
+    configurable: true,
+    get: () => stream,
+    set: (value) => { stream = value; },
+  });
+
+  const doc = { ...events(), visibilityState: "visible" };
+  const win = { ...events() };
+
+  const session = startARSession(
+    {
+      video,
+      targetURL: "https://ar-assets.beyond-media.art/targets/collection-00/v0/targets.mind",
+      cameraRequest,
+      onStatus: (value) => statuses.push(value),
+      onTargetFound: (index) => foundTargets.push(index),
+    },
+    {
+      loadEngine() {
+        engineLoads += 1;
+        return new Promise((resolve, reject) => {
+          resolveEngine = () => resolve({ Controller: FakeController });
+          rejectEngine = reject;
+        });
+      },
+      fetchTargets(_url, signal) {
+        targetFetches += 1;
+        return new Promise((resolve, reject) => {
+          signal.addEventListener("abort", () => reject(Object.assign(new Error("Aborted"), { name: "AbortError" })));
+          resolveTargets = () => resolve(new Uint8Array([1, 2, 3, 4]).buffer);
+          rejectTargets = reject;
+        });
+      },
+      schedule(fn, delay) {
+        const id = { delay };
+        timers.set(id, { fn, delay });
+        return id;
+      },
+      cancel(id) { timers.delete(id); },
+      documentTarget: doc,
+      windowTarget: win,
+      disposeTensorData(dataId) { disposedDataIds.push(dataId); },
+    }
+  );
+
+  const tick = async (turns = 6) => {
+    for (let i = 0; i < turns; i += 1) await Promise.resolve();
+  };
+
+  return {
+    session,
+    video,
+    track,
+    doc,
+    win,
+    statuses,
+    foundTargets,
+    timers,
+    constructorCalls,
+    canvas,
+    tempDataId,
+    disposedDataIds,
+    tick,
+    grantCamera: async () => {
+      resolveCamera({ ok: true, stream: { getTracks: () => [track] } });
+      await tick();
+    },
+    failCamera: async (reason) => {
+      resolveCamera({ ok: false, reason });
+      await tick();
+    },
+    allowPlay: (allowed = true) => { allowNextPlay = allowed; },
+    pauseVideoElement: () => { paused = true; },
+    endTrack: () => {
+      trackState = "ended";
+      track.emit("ended");
+    },
+    finishEngineAndTargets: async () => {
+      resolveEngine();
+      resolveTargets();
+      await tick();
+    },
+    failTargets: async (error = new Error("HTTP 404")) => {
+      resolveEngine();
+      rejectTargets(error);
+      await tick();
+    },
+    failEngineLoad: async (error = new Error("Chunk load failed")) => {
+      rejectEngine(error);
+      resolveTargets?.();
+      await tick();
+    },
+    finishWarmup: async () => {
+      resolveWarmup();
+      await tick();
+    },
+    emitTargetMatrix: (targetIndex, worldMatrix = [1, 0, 0, 0]) => {
+      onUpdateCallback?.({ type: "updateMatrix", targetIndex, worldMatrix });
+    },
+    controller: () => lastController,
+    cameraCancelled: () => cameraCancelled,
+    trackStops: () => trackStops,
+    controllerDisposes: () => controllerDisposes,
+    stopProcessCalls: () => stopProcessCalls,
+    processCalls: () => processCalls,
+    targetFetches: () => targetFetches,
+    engineLoads: () => engineLoads,
+    tensorDisposes: () => tensorDisposes,
   };
 }
 
-test("AR waits for scene readiness and requests camera once", () => {
-  const attempt = camera({ loaded: false });
-  assert.equal(attempt.starts(), 0);
-  attempt.scene.emit("loaded");
-  attempt.scene.emit("loaded");
-  assert.equal(attempt.starts(), 1);
+test("AR session verifies decoded video frames, syncs InputLoader dimensions, and preserves tracking tolerances", async () => {
+  const attempt = sessionHarness({ initialReadyState: 1 });
   assert.deepEqual(attempt.statuses, ["startingCamera"]);
-  assert.equal(attempt.timers.size, 0);
-  attempt.cleanup();
-});
 
-test("AR watchdog begins after metadata and readiness cancels it", () => {
-  const attempt = camera();
-  assert.equal(attempt.timers.size, 0);
-  attempt.grant();
-  assert.equal(attempt.timers.size, 1);
-  attempt.scene.emit("arReady");
+  await attempt.grantCamera();
+  // Metadata alone (readyState === 1) must NOT start the engine or cancel the frame watchdog
+  assert.equal(attempt.statuses.at(-1), "startingCamera");
+  assert.equal([...attempt.timers.values()].some((entry) => entry.delay === 8000), true);
+
+  attempt.video.readyState = 2;
+  attempt.video.emit("loadeddata");
+  await attempt.tick();
+
+  assert.equal(attempt.video.width, 1280);
+  assert.equal(attempt.video.height, 720);
+  assert.equal(attempt.video.muted, true);
+  assert.equal(attempt.video.playsInline, true);
+  assert.equal(attempt.statuses.at(-1), "startingEngine");
+  assert.equal([...attempt.timers.values()].some((entry) => entry.delay === 20000), true);
+
+  await attempt.finishEngineAndTargets();
+  assert.equal(attempt.constructorCalls.length, 1);
+  assert.equal(attempt.constructorCalls[0].warmupTolerance, 3);
+  assert.equal(attempt.constructorCalls[0].missTolerance, 5);
+  assert.equal(attempt.constructorCalls[0].maxTrack, 1);
+
+  await attempt.finishWarmup();
   assert.equal(attempt.timers.size, 0);
   assert.deepEqual(attempt.statuses, ["startingCamera", "startingEngine", "pointAtTarget"]);
-  attempt.cleanup();
+  assert.equal(attempt.processCalls(), 1);
+  attempt.session.stop();
 });
 
-test("engine timeout is visible and late engine work cannot restart video", () => {
-  const attempt = camera();
-  attempt.grant();
-  [...attempt.timers.values()][0]();
-  assert.equal(attempt.statuses.at(-1), "engineTimeout");
-  attempt.system.controller.processVideo();
-  assert.equal(attempt.frames(), 0);
-  attempt.scene.emit("arReady");
-  attempt.flush();
-  assert.equal(attempt.statuses.at(-1), "engineTimeout");
+test("paused autoplay (Low Power Mode) surfaces videoPlaybackBlocked instead of a black screen and resumes on tap", async () => {
+  const attempt = sessionHarness({ autoplayBlocked: true });
+  await attempt.grantCamera();
+
+  // Crucial regression check: must NOT advance to startingEngine or pointAtTarget while video is paused
+  assert.deepEqual(attempt.statuses, ["startingCamera", "videoPlaybackBlocked"]);
+  assert.equal(attempt.engineLoads(), 0);
+
+  attempt.allowPlay(true);
+  const resumed = await attempt.session.resumeVideo();
+  assert.equal(resumed, true);
+  await attempt.tick();
+
+  assert.equal(attempt.statuses.at(-1), "startingEngine");
+  await attempt.finishEngineAndTargets();
+  await attempt.finishWarmup();
+  assert.equal(attempt.statuses.at(-1), "pointAtTarget");
+  attempt.session.stop();
+});
+
+test("camera frame stall before decoded data triggers 8s cameraTimeout and releases hardware tracks", async () => {
+  const attempt = sessionHarness({ initialReadyState: 1, videoWidth: 0, videoHeight: 0 });
+  await attempt.grantCamera();
+  const frameTimer = [...attempt.timers.values()].find((entry) => entry.delay === 8000);
+  assert.ok(frameTimer);
+  frameTimer.fn();
+  await attempt.tick();
+
+  assert.equal(attempt.statuses.at(-1), "cameraTimeout");
   assert.ok(attempt.trackStops() > 0);
-  attempt.cleanup();
 });
 
-test("camera failure produces a retryable state before controller initialization", () => {
-  const attempt = camera();
-  attempt.scene.emit("arError");
-  assert.equal(attempt.statuses.at(-1), "cameraFailed");
-  assert.doesNotThrow(attempt.cleanup);
+test("target fetch and decode errors fail immediately as targetLoadFailed instead of hanging for 30s", async () => {
+  const networkFail = sessionHarness();
+  await networkFail.grantCamera();
+  await networkFail.failTargets(new Error("R2 404"));
+  assert.equal(networkFail.statuses.at(-1), "targetLoadFailed");
+  assert.ok(networkFail.trackStops() > 0);
+
+  const corruptMind = sessionHarness({ throwOnTargetsDecode: true });
+  await corruptMind.grantCamera();
+  await corruptMind.finishEngineAndTargets();
+  assert.equal(corruptMind.statuses.at(-1), "targetLoadFailed");
+  assert.equal(corruptMind.controllerDisposes(), 1);
+  assert.equal(corruptMind.tensorDisposes(), 6);
 });
 
-test("late permission result is stopped after exit without starting the engine", () => {
-  const attempt = camera();
-  attempt.cleanup();
-  attempt.grant();
+test("engine timeout is visible and late warmup completion cannot restart video processing", async () => {
+  const attempt = sessionHarness();
+  await attempt.grantCamera();
+  await attempt.finishEngineAndTargets();
+
+  const engineTimer = [...attempt.timers.values()].find((entry) => entry.delay === 20000);
+  assert.ok(engineTimer);
+  engineTimer.fn();
+  assert.equal(attempt.statuses.at(-1), "engineTimeout");
+
+  attempt.controller().processVideo(attempt.video);
+  assert.equal(attempt.processCalls(), 0);
+  await attempt.finishWarmup();
+  assert.equal(attempt.statuses.at(-1), "engineTimeout");
+  assert.equal(attempt.processCalls(), 0);
+  assert.ok(attempt.trackStops() > 0);
+});
+
+test("camera failure produces an explicit retryable reason before controller initialization", async () => {
+  const attempt = sessionHarness();
+  await attempt.failCamera("permissionDenied");
+  assert.equal(attempt.statuses.at(-1), "permissionDenied");
+  assert.equal(attempt.controller(), null);
+  assert.doesNotThrow(() => attempt.session.stop());
+});
+
+test("late permission result after exit stops hardware tracks without starting the engine", async () => {
+  const attempt = sessionHarness();
+  attempt.session.stop();
+  assert.equal(attempt.cameraCancelled(), true);
+  await attempt.grantCamera();
   assert.equal(attempt.trackStops(), 1);
-  assert.equal(attempt.system.controller, undefined);
+  assert.equal(attempt.engineLoads(), 0);
   assert.equal(attempt.timers.size, 0);
 });
 
-test("late target loading is disposed again even when it reuses the same controller", () => {
-  const attempt = camera();
-  attempt.grant();
-  attempt.cleanup();
-  assert.equal(attempt.stops(), 1);
-  attempt.system.controller.processVideo();
-  assert.equal(attempt.frames(), 0);
-  attempt.scene.emit("arReady");
-  attempt.flush();
-  assert.equal(attempt.stops(), 2);
-  assert.notEqual(attempt.statuses.at(-1), "pointAtTarget");
+test("SDK teardown failure still stops camera tracks and frees all leaked TF.js tensors idempotently", async () => {
+  const attempt = sessionHarness({ throwOnDispose: true });
+  await attempt.grantCamera();
+  await attempt.finishEngineAndTargets();
+  await attempt.finishWarmup();
+
+  const previousWarn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.doesNotThrow(() => attempt.session.stop());
+  } finally {
+    console.warn = previousWarn;
+  }
+
+  assert.ok(attempt.trackStops() > 0);
+  assert.equal(attempt.controllerDisposes(), 1);
+  assert.equal(attempt.tensorDisposes(), 6);
+  assert.deepEqual(attempt.disposedDataIds, [attempt.tempDataId]);
+  assert.equal(attempt.canvas.width, 0);
+  assert.equal(attempt.canvas.height, 0);
+
+  // Repeated disposal on same controller must be a safe no-op
+  disposeARController(attempt.controller());
+  assert.equal(attempt.controllerDisposes(), 1);
+  assert.equal(attempt.tensorDisposes(), 6);
 });
 
-test("SDK teardown failure still stops camera tracks", () => {
-  const attempt = camera({ throwOnStop: true });
-  attempt.grant();
-  assert.doesNotThrow(attempt.cleanup);
-  assert.ok(attempt.trackStops() > 0);
-  assert.equal(attempt.stops(), 1);
-  attempt.cleanup();
-  assert.equal(attempt.stops(), 1);
+test("pauseScanning halts TF.js GPU loop while unlocked, and resumeScanning reuses Controller; foreground recovery handles paused video and ended tracks", async () => {
+  const attempt = sessionHarness();
+  await attempt.grantCamera();
+  await attempt.finishEngineAndTargets();
+  await attempt.finishWarmup();
+  assert.equal(attempt.processCalls(), 1);
+  assert.equal(attempt.targetFetches(), 1);
+
+  attempt.emitTargetMatrix(0);
+  assert.deepEqual(attempt.foundTargets, [0]);
+
+  attempt.session.pauseScanning();
+  assert.equal(attempt.stopProcessCalls(), 1);
+  attempt.emitTargetMatrix(1);
+  assert.deepEqual(attempt.foundTargets, [0]);
+
+  attempt.session.resumeScanning();
+  assert.equal(attempt.processCalls(), 2);
+  assert.equal(attempt.targetFetches(), 1);
+
+  // Simulate background pause + blocked auto-resume on visibilitychange
+  attempt.pauseVideoElement();
+  attempt.allowPlay(false);
+  attempt.doc.emit("visibilitychange");
+  await attempt.tick();
+  assert.equal(attempt.statuses.at(-1), "videoPlaybackBlocked");
+
+  attempt.allowPlay(true);
+  await attempt.session.resumeVideo();
+  assert.equal(attempt.statuses.at(-1), "pointAtTarget");
+  assert.equal(attempt.processCalls(), 3);
+
+  // Simulate OS ending MediaStreamTrack mid-session
+  attempt.endTrack();
+  assert.equal(attempt.statuses.at(-1), "cameraInterrupted");
+  attempt.session.stop();
 });
 
 function narration(autoplay = true) {
@@ -255,10 +556,20 @@ for (const language of ["en", "zh-TW"]) {
       assert.doesNotMatch(missing, /src="\/english.mp3"/);
     }
 
+    let viewerStatusOverride = null;
     const Viewer = loadSourceModule("src/app/(works)/ar/components/ar-viewer.tsx", {
       "@/app/loading": { __esModule: true, default: () => React.createElement("span", null, "loading") },
+      "@/components/ui/button": {
+        Button: ({ children, asChild, ...props }) =>
+          asChild ? children : React.createElement("button", props, children),
+      },
       "@/components/ui/content-state": { ContentState: ({ title }) => React.createElement("p", { role: "alert" }, title) },
       "@/hooks/use-translation": { __esModule: true, default: () => ({ t: instance.getFixedT(language, "ar"), currentLanguage: language }) },
+      "@/lib/ar/camera": {
+        buildExternalBrowserURL,
+        detectInAppBrowser,
+        requestARCamera,
+      },
       "@/lib/ar/session": { startARSession },
       "@/utils/get-r2-path": { getR2URL: (p) => p },
       "./model-overlay": { __esModule: true, default: () => null },
@@ -268,9 +579,68 @@ for (const language of ["en", "zh-TW"]) {
       targetURL: "/targets.mind",
       onExit: () => {},
     }));
-    assert.ok(viewerMarkup.includes(messages.ar.viewer.status.loadingLibraries));
+    assert.ok(viewerMarkup.includes(messages.ar.viewer.status.startingCamera));
     assert.ok(viewerMarkup.includes(messages.ar.viewer.actions.exit));
+    assert.match(viewerMarkup, /<video\b[^>]*autoplay=""[^>]*muted=""[^>]*playsinline=""/i);
+    assert.doesNotMatch(viewerMarkup, /<a-scene\b/i);
     assert.doesNotMatch(viewerMarkup, /top-5\s+right-5/);
+
+    // Verify In-App Browser Prompt & CTA rendering (LINE external browser link + Copy Link + Try Again + Exit dock)
+    const previousWindow = globalThis.window;
+    const previousNavigator = globalThis.navigator;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { location: { href: "https://beyond-media.art/ar", origin: "https://beyond-media.art" } },
+    });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Mobile/15E148 Line/15.1.0" },
+    });
+    try {
+      let stateCall = 0;
+      const FakeStateReact = {
+        ...React,
+        useState(initial) {
+          stateCall += 1;
+          // 2nd useState in ARViewer is ViewerStatus
+          if (stateCall === 2 && viewerStatusOverride) {
+            return [viewerStatusOverride, () => {}];
+          }
+          return React.useState(initial);
+        },
+      };
+      const CustomViewer = loadSourceModule("src/app/(works)/ar/components/ar-viewer.tsx", {
+        react: { __esModule: true, default: FakeStateReact, ...FakeStateReact },
+        "@/app/loading": { __esModule: true, default: () => React.createElement("span", null, "loading") },
+        "@/components/ui/button": {
+          Button: ({ children, asChild, ...props }) =>
+            asChild ? children : React.createElement("button", props, children),
+        },
+        "@/components/ui/content-state": { ContentState: ({ title }) => React.createElement("p", { role: "alert" }, title) },
+        "@/hooks/use-translation": { __esModule: true, default: () => ({ t: instance.getFixedT(language, "ar"), currentLanguage: language }) },
+        "@/lib/ar/camera": { buildExternalBrowserURL, detectInAppBrowser, requestARCamera },
+        "@/lib/ar/session": { startARSession },
+        "@/utils/get-r2-path": { getR2URL: (p) => p },
+        "./model-overlay": { __esModule: true, default: () => null },
+      }).default;
+
+      viewerStatusOverride = "inAppBrowserBlocked";
+      const inAppMarkup = renderToStaticMarkup(React.createElement(CustomViewer, {
+        arData: { id: "ar-1", title: "Bible AR", description: "", version: "1", targetsPath: "/targets.mind", items: [] },
+        targetURL: "/targets.mind",
+        onExit: () => {},
+      }));
+      assert.ok(inAppMarkup.includes(messages.ar.viewer.status.inAppBrowserBlocked));
+      assert.ok(inAppMarkup.includes(messages.ar.viewer.status.inAppBrowserHint));
+      assert.ok(inAppMarkup.includes(messages.ar.viewer.actions.openInBrowser));
+      assert.ok(inAppMarkup.includes("https://beyond-media.art/ar?openExternalBrowser=1"));
+      assert.ok(inAppMarkup.includes(messages.ar.viewer.actions.copyLink));
+      assert.ok(inAppMarkup.includes(messages.ar.viewer.actions.tryAgain));
+      assert.ok(inAppMarkup.includes(messages.ar.viewer.actions.exit));
+    } finally {
+      Object.defineProperty(globalThis, "window", { configurable: true, value: previousWindow });
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: previousNavigator });
+    }
   });
 }
 

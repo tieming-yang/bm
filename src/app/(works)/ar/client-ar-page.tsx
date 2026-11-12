@@ -1,13 +1,15 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { readAR } from "./data";
 import { QueryKey } from "@/utils/query-keys";
 import Loading from "../../loading";
 import { useMultiTranslation } from "@/hooks/use-translation";
 import ARViewer from "./components/ar-viewer";
 import { getR2URL } from "../../../utils/get-r2-path";
-import { useState } from "react";
+import { requestARCamera, type PendingCameraRequest } from "@/lib/ar/camera";
+import { preloadAREngine } from "@/lib/ar/session";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ContentState } from "@/components/ui/content-state";
@@ -18,12 +20,17 @@ type ExperienceStep = {
   description: string;
 };
 
+type ActiveViewerSession = {
+  readonly id: number;
+  readonly cameraRequest: PendingCameraRequest;
+};
+
 export default function ClientARPage() {
   const { t } = useMultiTranslation(["ar", "bible-character"]);
   const experienceSteps =
     (t("ar.page.experience.steps", { returnObjects: true }) as ExperienceStep[]) ?? [];
 
-  const [viewStatus, setViewStatus] = useState<"idle" | "arViewer">("idle");
+  const [viewerSession, setViewerSession] = useState<ActiveViewerSession | null>(null);
   const {
     data: arData,
     isLoading: isARDataLoading,
@@ -34,9 +41,25 @@ export default function ClientARPage() {
     queryFn: readAR,
   });
 
+  const hasARCollection = Boolean(arData?.length);
+  useEffect(() => {
+    if (!hasARCollection) return;
+    void preloadAREngine().catch(() => {
+      // Errors surface explicitly if loading still fails when the viewer starts.
+    });
+  }, [hasARCollection]);
+
   if (isARDataLoading) return <Loading />;
   if (isError) {
-    return <ContentState kind="error" title={t("ar.page.loadError")} onRetry={() => { void refetch(); }} />;
+    return (
+      <ContentState
+        kind="error"
+        title={t("ar.page.loadError")}
+        onRetry={() => {
+          void refetch();
+        }}
+      />
+    );
   }
   if (!arData?.length) {
     return <ContentState kind="empty" title={t("ar.page.empty")} />;
@@ -91,29 +114,37 @@ export default function ClientARPage() {
         </section>
       </section>
 
-      {viewStatus === "arViewer" && (
+      {viewerSession && (
         <div>
-          <ARViewer arData={arData[0]} targetURL={getR2URL(arData[0].targetsPath)} onExit={() => setViewStatus("idle")} />
-          {/* 
-          <div className="fixed bottom-30 right-5 z-70">
-            <Button variant={"destructive"} onClick={() => setViewStatus("idle")}>
-              {t("ar.page.rescan")}
-            </Button>
-          </div> */}
+          <ARViewer
+            key={viewerSession.id}
+            arData={arData[0]}
+            targetURL={getR2URL(arData[0].targetsPath)}
+            initialCameraRequest={viewerSession.cameraRequest}
+            onExit={() => {
+              viewerSession.cameraRequest.cancel();
+              setViewerSession(null);
+            }}
+          />
         </div>
       )}
 
       <div className="flex mt-auto justify-center-safe">
-        {viewStatus === "idle" && (
-          <Button type="button" onClick={() => setViewStatus("arViewer")}>
+        {!viewerSession && (
+          <Button
+            type="button"
+            onClick={() => {
+              const cameraRequest = requestARCamera();
+              setViewerSession((current) => ({
+                id: (current?.id ?? 0) + 1,
+                cameraRequest,
+              }));
+            }}
+          >
             {t("ar.page.start")}
           </Button>
         )}
       </div>
     </div>
   );
-}
-
-function toCharacterKey(title: string) {
-  return title.trim().toLowerCase().replace(/\s+/g, "-");
 }
