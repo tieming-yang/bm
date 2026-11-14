@@ -125,7 +125,7 @@ export default function PriceSection() {
   const isGloryShareMember = Profile.isGloryShareMember(profile);
 
   return (
-    <div className="relative px-6 py-24 bg-card isolate sm:py-24 lg:px-8">
+    <div className="relative isolate -mt-(--header-height) bg-card px-6 pt-[calc(var(--header-height)+6rem)] pb-24 lg:px-8">
       <div
         aria-hidden="true"
         className="absolute inset-x-0 overflow-hidden -top-3 -z-10 transform-gpu px-36 blur-3xl"

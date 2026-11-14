@@ -25,7 +25,7 @@ export default function ClientHome({}: Props) {
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(8,7,12,0.18)_0%,transparent_35%,rgba(8,7,12,0.48)_100%)]"
         />
-        <div className="relative mx-auto grid w-full max-w-7xl items-center gap-8 px-4 pt-12 pb-[calc(var(--navigation-height)+1.5rem)] sm:px-6 sm:pt-16 lg:min-h-[calc(100svh-var(--header-height))] lg:grid-cols-2 lg:gap-12">
+        <div className="relative mx-auto grid w-full max-w-7xl items-center gap-8 px-4 pt-[calc(var(--header-height)+3rem)] pb-[calc(var(--navigation-height)+1.5rem)] sm:px-6 sm:pt-[calc(var(--header-height)+4rem)] lg:min-h-svh lg:grid-cols-2 lg:gap-12">
           <div className="min-w-0 space-y-6 text-left">
             <h1 id="home-title" className="font-display text-4xl leading-tight text-balance text-primary-foreground-gradient sm:text-5xl lg:text-6xl">
               {t("home.title")}

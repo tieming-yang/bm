@@ -52,50 +52,52 @@ export default function ClientBeyondMusicPage() {
 
   return (
     <ProtectedRoute>
-      <div className="container px-4 py-12 mx-auto bg-primary-gradient-30 min-h-svh sm:py-16">
-        <h1 className="font-display text-4xl leading-tight tracking-tight text-center text-balance md:text-5xl">
-          {t("beyondMusic.hero.title")}
-        </h1>
-        <Intro i18nKey="beyondMusic.intro" />
-        {isLoading ? (
-          <Loading />
-        ) : error ? (
-          <ContentState
-            kind="error"
-            title={tUI("loading.error.title")}
-            description={tUI("loading.error.message")}
-            onRetry={() => { void refetch(); }}
-          />
-        ) : sortedGenres.length === 0 ? (
-          <ContentState kind="empty" title={t("beyondMusic.empty")} />
-        ) : (
-          <div className="max-w-xl mx-auto space-y-10 mt-10">
-            {sortedGenres.map((genre) => (
-              <section key={genre} className="space-y-4">
-                <h2 className="text-2xl font-semibold border-b border-white/10 pb-1.5 uppercase tracking-wider text-white/90">
-                  {genre === "Others" ? t("beyondMusic.genres.others", "Others") : genre}
-                </h2>
-                <ul className="flex flex-col gap-y-4 pl-4">
-                  {(groupedSongs[genre] ?? []).map((song) => {
-                    const { id, title } = song;
+      <div className="-mt-(--header-height) min-h-svh w-full bg-primary-gradient-30 pt-(--header-height)">
+        <div className="container px-4 py-12 mx-auto sm:py-16">
+          <h1 className="font-display text-4xl leading-tight tracking-tight text-center text-balance md:text-5xl">
+            {t("beyondMusic.hero.title")}
+          </h1>
+          <Intro i18nKey="beyondMusic.intro" />
+          {isLoading ? (
+            <Loading />
+          ) : error ? (
+            <ContentState
+              kind="error"
+              title={tUI("loading.error.title")}
+              description={tUI("loading.error.message")}
+              onRetry={() => { void refetch(); }}
+            />
+          ) : sortedGenres.length === 0 ? (
+            <ContentState kind="empty" title={t("beyondMusic.empty")} />
+          ) : (
+            <div className="max-w-xl mx-auto space-y-10 mt-10">
+              {sortedGenres.map((genre) => (
+                <section key={genre} className="space-y-4">
+                  <h2 className="text-2xl font-semibold border-b border-white/10 pb-1.5 uppercase tracking-wider text-white/90">
+                    {genre === "Others" ? t("beyondMusic.genres.others", "Others") : genre}
+                  </h2>
+                  <ul className="flex flex-col gap-y-4 pl-4">
+                    {(groupedSongs[genre] ?? []).map((song) => {
+                      const { id, title } = song;
 
-                    return (
-                      <li key={`${genre}-${id}`} className="">
-                        <Link
-                          href={`/beyond-music/${encodeURIComponent(title)}`}
-                          onClick={() => sendGAEvent("event", "listening", { value: title })}
-                          className="hover:text-white/80 transition-colors inline-block"
-                        >
-                          <p className="text-lg">{title}</p>
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            ))}
-          </div>
-        )}
+                      return (
+                        <li key={`${genre}-${id}`} className="">
+                          <Link
+                            href={`/beyond-music/${encodeURIComponent(title)}`}
+                            onClick={() => sendGAEvent("event", "listening", { value: title })}
+                            className="hover:text-white/80 transition-colors inline-block"
+                          >
+                            <p className="text-lg">{title}</p>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </ProtectedRoute>
   );

@@ -33,7 +33,7 @@ export default function ClientPlayerPage({ title }: ClientPlayerPageProps) {
       ) : !selectedSong ? (
         <ContentState kind="empty" title={t("beyondMusic.notFound")} />
       ) : (
-        <div className="relative w-full">
+        <div className="relative -mt-(--header-height) w-full bg-linear-to-br from-primary/20 via-background to-secondary/20 pt-(--header-height)">
           <header className="relative z-40 w-full px-5 py-3 mx-auto bg-black/10 backdrop-blur-sm">
             <h1 className="font-display text-2xl text-center">{selectedSong.title}</h1>
           </header>

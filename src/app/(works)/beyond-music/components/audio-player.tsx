@@ -222,7 +222,7 @@ export default function AudioPlayer(props: AudioPlayerProps) {
   };
 
   return (
-    <div className="relative flex flex-col w-full pt-20 pb-50 bg-linear-to-br from-primary/20 via-background to-secondary/20 items-center-safe">
+    <div className="relative flex flex-col w-full pt-20 pb-50 items-center-safe">
       <audio
         key={audioAttempt}
         autoPlay

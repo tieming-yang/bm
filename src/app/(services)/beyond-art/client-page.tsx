@@ -7,7 +7,7 @@ import { motion } from "framer-motion";
 export default function ClientBeyondArtPage() {
   const { t } = useTranslation("services");
   return (
-    <div className="relative w-full py-16 mx-auto bg-primary-gradient-30">
+    <div className="relative mx-auto -mt-(--header-height) w-full bg-primary-gradient-30 pt-[calc(var(--header-height)+4rem)] pb-16">
       <section id="hero" className="w-full max-w-6xl mx-auto space-y-16 grid gap-10 lg:grid-cols-2">
         <motion.div
           className="px-3 2xl:px-0 space-y-5 place-content-center-safe"
