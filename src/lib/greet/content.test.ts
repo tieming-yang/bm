@@ -3,7 +3,59 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { greetingRotations } from "./content.ts";
+import { formatGreetingDate, getGreetingLabel } from "./contracts.ts";
 import { createGreetingCardDescription, resolveGreetingSelection } from "./policy.ts";
+
+function readBundledFontCodepoints(): Set<number> {
+  const bytes = readFileSync(new URL("./assets/greet-font.ttf", import.meta.url));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const numTables = view.getUint16(4, false);
+  let cmapOffset = 0;
+  for (let index = 0; index < numTables; index += 1) {
+    const record = 12 + index * 16;
+    const tag = String.fromCharCode(
+      view.getUint8(record),
+      view.getUint8(record + 1),
+      view.getUint8(record + 2),
+      view.getUint8(record + 3),
+    );
+    if (tag === "cmap") {
+      cmapOffset = view.getUint32(record + 8, false);
+      break;
+    }
+  }
+  assert.ok(cmapOffset > 0, "Bundled greeting font must contain a cmap table");
+  const subtables = view.getUint16(cmapOffset + 2, false);
+  const codepoints = new Set<number>();
+  for (let sub = 0; sub < subtables; sub += 1) {
+    const subtable = cmapOffset + view.getUint32(cmapOffset + 4 + sub * 8 + 4, false);
+    if (view.getUint16(subtable, false) !== 4) continue;
+    const segCount = view.getUint16(subtable + 6, false) / 2;
+    const endCodes = subtable + 14;
+    const startCodes = endCodes + segCount * 2 + 2;
+    const idDeltas = startCodes + segCount * 2;
+    const idRangeOffsets = idDeltas + segCount * 2;
+    for (let seg = 0; seg < segCount; seg += 1) {
+      const end = view.getUint16(endCodes + seg * 2, false);
+      const start = view.getUint16(startCodes + seg * 2, false);
+      if (start === 0xffff && end === 0xffff) continue;
+      const delta = view.getInt16(idDeltas + seg * 2, false);
+      const rangeOffset = view.getUint16(idRangeOffsets + seg * 2, false);
+      for (let cp = start; cp <= end; cp += 1) {
+        let glyphId = 0;
+        if (rangeOffset === 0) {
+          glyphId = (cp + delta) & 0xffff;
+        } else {
+          const glyphOffset = idRangeOffsets + seg * 2 + rangeOffset + (cp - start) * 2;
+          const rawGlyph = view.getUint16(glyphOffset, false);
+          if (rawGlyph !== 0) glyphId = (rawGlyph + delta) & 0xffff;
+        }
+        if (glyphId !== 0) codepoints.add(cp);
+      }
+    }
+  }
+  return codepoints;
+}
 
 test("published rotation text, source mappings, effective dates and ordering remain immutable", () => {
   assert.equal(greetingRotations.length, 2);
@@ -117,6 +169,36 @@ test("all published entries produce safe descriptions in every supported present
           assert.equal(JSON.stringify(description).includes(rotation.entries[index].artworkPageId), false);
         }
       }
+    }
+  }
+});
+
+test("bundled subsetted font covers every character rendered across all published rotations", () => {
+  const glyphs = readBundledFontCodepoints();
+  const renderedSamples = [
+    "BEYOND MEDIA",
+    "DAILY BLESSING",
+    "每日祝福",
+    "beyond-media.art/daily-blessing",
+  ];
+  for (const locale of ["en", "zh-TW"] as const) {
+    for (const period of ["morning", "afternoon", "evening", "night"] as const) {
+      renderedSamples.push(getGreetingLabel(locale, period));
+    }
+    for (let month = 1; month <= 12; month += 1) {
+      renderedSamples.push(formatGreetingDate(`2027-${String(month).padStart(2, "0")}-19`, locale));
+    }
+    for (const rotation of greetingRotations) {
+      for (const entry of rotation.entries) {
+        renderedSamples.push(entry.verse[locale], entry.reference[locale], entry.artworkTitle[locale]);
+      }
+    }
+  }
+  for (const sample of renderedSamples) {
+    for (const char of sample) {
+      if (char === "\n") continue;
+      const cp = char.codePointAt(0);
+      assert.ok(cp !== undefined && glyphs.has(cp), `Bundled greeting font is missing glyph U+${cp?.toString(16).toUpperCase()} (${JSON.stringify(char)})`);
     }
   }
 });
