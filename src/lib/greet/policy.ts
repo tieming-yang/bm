@@ -29,19 +29,38 @@ export const GreetingEntrySchema = z.object({
     book: z.enum(["Genesis", "Exodus"]),
     chapter: z.number().int().positive(),
     verse: z.number().int().positive(),
-    section: z.string().regex(/^\d+:\d+(?:-\d+)?$/),
+    section: z.string().regex(/^\d+:\d+(?:-\d+)?(?:, ?\d+:\d+(?:-\d+)?)*$/),
     verifiedOn: GreetingDateSchema,
   }).strict().readonly(),
 }).strict().superRefine((entry, context) => {
   const source = entry.provenance;
-  const section = /^(\d+):(\d+)(?:-(\d+))?$/.exec(source.section);
-  if (section) {
-    const chapter = Number(section[1]);
-    const start = Number(section[2]);
-    const end = Number(section[3] ?? section[2]);
-    if (chapter !== source.chapter || start < 1 || end < start || source.verse < start || source.verse > end) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["provenance"], message: "Greeting verse must belong to the artwork scripture section" });
+  const segments = source.section.split(/, ?/);
+  let previousChapter = 0;
+  let previousEnd = 0;
+  let rangesValid = true;
+  let verseMatched = false;
+  for (const segment of segments) {
+    const match = /^(\d+):(\d+)(?:-(\d+))?$/.exec(segment);
+    if (!match) {
+      rangesValid = false;
+      break;
     }
+    const chapter = Number(match[1]);
+    const start = Number(match[2]);
+    const end = Number(match[3] ?? match[2]);
+    const ordered = chapter > previousChapter || (chapter === previousChapter && start > previousEnd);
+    if (chapter < 1 || start < 1 || end < start || !ordered) {
+      rangesValid = false;
+      break;
+    }
+    if (chapter === source.chapter && source.verse >= start && source.verse <= end) {
+      verseMatched = true;
+    }
+    previousChapter = chapter;
+    previousEnd = end;
+  }
+  if (!rangesValid || !verseMatched) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["provenance"], message: "Greeting verse must belong to the artwork scripture section" });
   }
   for (const locale of ["en", "zh-TW"] as const) {
     const book = locale === "en" ? source.book : bookNames[source.book];
@@ -78,12 +97,18 @@ export function validateGreetingRotations(input: unknown): readonly GreetingRota
       throw new Error("Greeting rotation effective dates must strictly increase");
     }
     const entryIds = new Set<string>();
+    const artworkPageIds = new Set<string>();
     for (const entry of rotation.entries) {
       if (entryIds.has(entry.id)) throw new Error("Greeting rotation entry IDs must be unique");
+      const artworkPageId = entry.artworkPageId.toLowerCase();
+      if (artworkPageIds.has(artworkPageId)) {
+        throw new Error("Greeting rotation artwork page IDs must be unique");
+      }
       if (entry.provenance.verifiedOn > rotation.effectiveFrom) {
         throw new Error("Greeting content must be verified before its rotation takes effect");
       }
       entryIds.add(entry.id);
+      artworkPageIds.add(artworkPageId);
     }
     versions.add(rotation.version);
     previousDate = rotation.effectiveFrom;

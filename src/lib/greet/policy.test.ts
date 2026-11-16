@@ -17,7 +17,9 @@ const entry = {
 } as const;
 
 const rotations = validateGreetingRotations([{
-  version: "v1", effectiveFrom: "2026-11-03", entries: [entry, { ...entry, id: "second-entry" }],
+  version: "v1",
+  effectiveFrom: "2026-11-03",
+  entries: [entry, { ...entry, id: "second-entry", artworkPageId: "00000000-0000-4000-8000-000000000002" }],
 }]);
 const request = { date: "2026-11-03", period: "morning", locale: "en" } as const;
 
@@ -70,13 +72,53 @@ test("editorial validation rejects malformed references, source ranges, translat
     { ...entry, artworkTitle: { ...entry.artworkTitle, "zh-TW": "錯誤書卷" } },
     { ...entry, provenance: { ...entry.provenance, section: "1:4-31" } },
     { ...entry, provenance: { ...entry.provenance, section: "1:31-1" } },
+    {
+      ...entry,
+      artworkTitle: { en: "Genesis 32:1-32, 33:30-1", "zh-TW": "創世記 32:1-32, 33:30-1" },
+      reference: { en: "Genesis 32:28", "zh-TW": "創世記 32:28" },
+      provenance: { ...entry.provenance, chapter: 32, verse: 28, section: "32:1-32, 33:30-1" },
+    },
+    {
+      ...entry,
+      artworkTitle: { en: "Genesis 33:1-20, 32:1-32", "zh-TW": "創世記 33:1-20, 32:1-32" },
+      reference: { en: "Genesis 32:28", "zh-TW": "創世記 32:28" },
+      provenance: { ...entry.provenance, chapter: 32, verse: 28, section: "33:1-20, 32:1-32" },
+    },
+    {
+      ...entry,
+      artworkTitle: { en: "Genesis 32:1-32,33:1-20", "zh-TW": "創世記 32:1-32,33:1-20" },
+      reference: { en: "Genesis 33:21", "zh-TW": "創世記 33:21" },
+      provenance: { ...entry.provenance, chapter: 33, verse: 21, section: "32:1-32,33:1-20" },
+    },
     { ...entry, provenance: { ...entry.provenance, chapter: 2 } },
     { ...entry, provenance: { ...entry.provenance, verifiedOn: "2026-11-04" } },
   ];
   for (const invalid of invalidEntries) assert.throws(() => validateGreetingRotations([{ ...base, entries: [invalid] }]));
+  const multiChapterEntries = [
+    {
+      ...entry,
+      id: "genesis-32-28",
+      artworkTitle: { en: "Genesis 32:1-32,33:1-20", "zh-TW": "創世記 32:1-32,33:1-20" },
+      reference: { en: "Genesis 32:28", "zh-TW": "創世記 32:28" },
+      provenance: { ...entry.provenance, chapter: 32, verse: 28, section: "32:1-32,33:1-20" },
+    },
+    {
+      ...entry,
+      id: "genesis-43-23",
+      artworkPageId: "00000000-0000-4000-8000-000000000003",
+      artworkTitle: { en: "Genesis 42:1-38, 43:1-34", "zh-TW": "創世記 42:1-38, 43:1-34" },
+      reference: { en: "Genesis 43:23", "zh-TW": "創世記 43:23" },
+      provenance: { ...entry.provenance, chapter: 43, verse: 23, section: "42:1-38, 43:1-34" },
+    },
+  ];
+  assert.equal(validateGreetingRotations([{ ...base, entries: multiChapterEntries }])[0].entries.length, 2);
   assert.throws(() => validateGreetingRotations([]));
   assert.throws(() => validateGreetingRotations([{ ...base, entries: [] }]));
   assert.throws(() => validateGreetingRotations([{ ...base, entries: [entry, entry] }]), /entry IDs/);
+  assert.throws(() => validateGreetingRotations([{
+    ...base,
+    entries: [entry, { ...entry, id: "duplicate-artwork", artworkPageId: "00000000-0000-4000-8000-000000000001".toUpperCase() }],
+  }]), /artwork page IDs/);
   assert.throws(() => validateGreetingRotations([base, { ...base, effectiveFrom: "2026-12-01" }]), /versions/);
   assert.throws(() => validateGreetingRotations([base, { ...base, version: "v2" }]), /effective dates/);
   assert.throws(() => validateGreetingRotations([{ ...base, version: "v2" }, { ...base, version: "v1", effectiveFrom: "2026-12-01" }]), /versions/);
