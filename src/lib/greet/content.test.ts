@@ -5,12 +5,57 @@ import test from "node:test";
 import { greetingRotations } from "./content.ts";
 import { createGreetingCardDescription, resolveGreetingSelection } from "./policy.ts";
 
-test("published v1 text, source mappings, effective date and ordering remain immutable", () => {
+test("published rotation text, source mappings, effective dates and ordering remain immutable", () => {
+  assert.equal(greetingRotations.length, 2);
   assert.equal(
     createHash("sha256").update(JSON.stringify(greetingRotations[0])).digest("hex"),
     "901e7ece9c5d9e6a4ea8044b1e877fa3ea18dd7d9d4d7ac4b03264ed4baba9bf",
     "Keep v1 unchanged and append a future-effective rotation for editorial changes",
   );
+  assert.equal(
+    createHash("sha256").update(JSON.stringify(greetingRotations[1])).digest("hex"),
+    "1711cdaa2292b1ddf23e64b0fff3739401b2dd8ecb5832b9b2e4fd2224abc31a",
+    "Keep v2 unchanged and append a future-effective rotation for editorial changes",
+  );
+});
+
+test("v2 activates on 2026-11-17 with all 76 unseen artworks before the 11 v1 artworks", () => {
+  const [v1, v2] = greetingRotations;
+  assert.equal(v2.version, "v2");
+  assert.equal(v2.effectiveFrom, "2026-11-17");
+  assert.equal(v2.entries.length, 87);
+
+  const v1Artworks = new Set(v1.entries.map((entry) => entry.artworkPageId));
+  const unseenPrefix = v2.entries.slice(0, 76);
+  const seenSuffix = v2.entries.slice(76);
+  assert.equal(unseenPrefix.some((entry) => v1Artworks.has(entry.artworkPageId)), false);
+  assert.equal(seenSuffix.every((entry) => v1Artworks.has(entry.artworkPageId)), true);
+  assert.equal(new Set(v2.entries.map((entry) => entry.artworkPageId)).size, 87);
+
+  const dayBeforeV2 = resolveGreetingSelection({ date: "2026-11-16", period: "afternoon", locale: "en" }, greetingRotations);
+  if (dayBeforeV2.kind !== "selected") assert.fail("November 16 must remain on v1");
+  assert.equal(dayBeforeV2.version, "v1");
+  assert.equal(dayBeforeV2.entry.id, "genesis-9-13");
+
+  const firstDayOfV2 = resolveGreetingSelection({ date: "2026-11-17", period: "morning", locale: "en" }, greetingRotations);
+  if (firstDayOfV2.kind !== "selected") assert.fail("November 17 must select v2");
+  assert.equal(firstDayOfV2.version, "v2");
+  assert.equal(firstDayOfV2.entry.id, v2.entries[0].id);
+  assert.deepEqual(
+    resolveGreetingSelection({ date: "2026-11-17", period: "morning", locale: "en" }, greetingRotations, "v1"),
+    { kind: "unavailable", reason: "version-not-active" },
+  );
+
+  const seenArtworkIds = new Set<string>();
+  for (let offset = 0; offset < v2.entries.length; offset += 1) {
+    const date = new Date(`${v2.effectiveFrom}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + offset);
+    const selected = resolveGreetingSelection({ date: date.toISOString().slice(0, 10), period: "morning", locale: "en" }, greetingRotations, "v2");
+    if (selected.kind !== "selected") assert.fail(`Expected v2 selection on day offset ${offset}`);
+    assert.equal(seenArtworkIds.has(selected.entry.artworkPageId), false, `Duplicate artwork before full loop at day ${offset}`);
+    seenArtworkIds.add(selected.entry.artworkPageId);
+  }
+  assert.equal(seenArtworkIds.size, 87);
 });
 
 test("the previous launch-local day gets the last v1 entry without changing published dates", () => {
@@ -28,39 +73,49 @@ test("the previous launch-local day gets the last v1 entry without changing publ
 });
 
 test("every curated translation is an exact excerpt of its captured live Notion source context", () => {
-  const source = JSON.parse(readFileSync(new URL("./content-source.v1.json", import.meta.url), "utf8"));
-  assert.equal(source.verifiedOn, "2026-11-03");
-  assert.equal(source.catalogRecordCount, 88);
-  assert.equal(source.artworkRecordCount, 87);
-  assert.equal(source.entries.length, greetingRotations[0].entries.length);
-  for (const entry of greetingRotations[0].entries) {
-    const snapshot = source.entries.find((candidate: { entryId: string }) => candidate.entryId === entry.id);
-    assert.ok(snapshot, `Missing provenance snapshot for ${entry.id}`);
-    assert.equal(snapshot.artworkPageId, entry.artworkPageId);
-    assert.equal(snapshot.title, entry.artworkTitle.en);
-    assert.equal(snapshot.book, entry.provenance.book);
-    assert.equal(snapshot.section, entry.provenance.section);
-    for (const locale of ["en", "zh-TW"] as const) {
-      assert.ok(snapshot[locale].context.includes(entry.verse[locale]), `Excerpt changed from its source for ${entry.id} (${locale})`);
-      assert.match(snapshot[locale].sourceSha256, /^[a-f0-9]{64}$/);
+  const snapshots = [
+    { rotation: greetingRotations[0], file: "./content-source.v1.json", verifiedOn: "2026-11-03" },
+    { rotation: greetingRotations[1], file: "./content-source.v2.json", verifiedOn: "2026-11-16" },
+  ] as const;
+  for (const { rotation, file, verifiedOn } of snapshots) {
+    const source = JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
+    assert.equal(source.verifiedOn, verifiedOn);
+    assert.equal(source.catalogRecordCount, 88);
+    assert.equal(source.artworkRecordCount, 87);
+    assert.equal(source.entries.length, rotation.entries.length);
+    for (const entry of rotation.entries) {
+      const snapshot = source.entries.find((candidate: { entryId: string }) => candidate.entryId === entry.id);
+      assert.ok(snapshot, `Missing provenance snapshot for ${entry.id} in ${rotation.version}`);
+      assert.equal(snapshot.artworkPageId, entry.artworkPageId);
+      assert.equal(snapshot.title, entry.artworkTitle.en);
+      assert.equal(snapshot.book, entry.provenance.book);
+      assert.equal(snapshot.section, entry.provenance.section);
+      for (const locale of ["en", "zh-TW"] as const) {
+        assert.ok(snapshot[locale].context.includes(entry.verse[locale]), `Excerpt changed from its source for ${entry.id} (${locale})`);
+        assert.match(snapshot[locale].sourceSha256, /^[a-f0-9]{64}$/);
+      }
     }
   }
 });
 
 test("all published entries produce safe descriptions in every supported presentation", () => {
-  const v1 = greetingRotations[0];
-  for (let index = 0; index < v1.entries.length; index += 1) {
-    const date = new Date(`${v1.effectiveFrom}T00:00:00Z`);
-    date.setUTCDate(date.getUTCDate() + index);
-    for (const locale of ["en", "zh-TW"] as const) {
-      for (const period of ["morning", "afternoon", "evening", "night"] as const) {
-        const request = { date: date.toISOString().slice(0, 10), period, locale };
-        const selection = resolveGreetingSelection(request, greetingRotations, "v1");
-        if (selection.kind !== "selected") assert.fail("Published content must be selectable");
-        const description = createGreetingCardDescription(request, selection);
-        assert.equal(description.entryId, v1.entries[index].id);
-        assert.equal(description.verse, v1.entries[index].verse[locale]);
-        assert.equal(JSON.stringify(description).includes(v1.entries[index].artworkPageId), false);
+  for (const rotation of greetingRotations) {
+    for (let index = 0; index < rotation.entries.length; index += 1) {
+      const date = new Date(`${rotation.effectiveFrom}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() + index);
+      const isoDate = date.toISOString().slice(0, 10);
+      const nextRotation = greetingRotations.find((candidate) => candidate.effectiveFrom > rotation.effectiveFrom);
+      if (nextRotation && isoDate >= nextRotation.effectiveFrom) break;
+      for (const locale of ["en", "zh-TW"] as const) {
+        for (const period of ["morning", "afternoon", "evening", "night"] as const) {
+          const request = { date: isoDate, period, locale };
+          const selection = resolveGreetingSelection(request, greetingRotations, rotation.version);
+          if (selection.kind !== "selected") assert.fail(`Published content must be selectable (${rotation.version} ${isoDate})`);
+          const description = createGreetingCardDescription(request, selection);
+          assert.equal(description.entryId, rotation.entries[index].id);
+          assert.equal(description.verse, rotation.entries[index].verse[locale]);
+          assert.equal(JSON.stringify(description).includes(rotation.entries[index].artworkPageId), false);
+        }
       }
     }
   }
