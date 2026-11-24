@@ -9,9 +9,9 @@ import {
   ExternalLinkIcon,
   XIcon,
 } from "lucide-react";
-import Loading from "@/app/loading";
 import { Button } from "@/components/ui/button";
 import { ContentState } from "@/components/ui/content-state";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import useTranslation from "@/hooks/use-translation";
 import {
   buildExternalBrowserURL,
@@ -28,6 +28,7 @@ import {
 import { AR } from "../data";
 import { getR2URL } from "@/utils/get-r2-path";
 import ModelOverlay from "./model-overlay";
+import StartupLoading from "./startup-loading";
 
 type ViewerStatus = ARSessionStatus | "targetUnlocked";
 
@@ -113,11 +114,16 @@ export default function ARViewer({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-(--layer-dialog) overflow-hidden text-white bg-black"
-      role="region"
-      aria-label={t("ar.page.title")}
+    <Dialog open modal onOpenChange={(open) => { if (!open) onExit(); }}>
+    <DialogContent
+      showCloseButton={false}
+      aria-modal="true"
+      aria-describedby={undefined}
+      onCloseAutoFocus={(event) => event.preventDefault()}
+      className="inset-0 top-0 left-0 flex h-dvh w-screen max-h-none max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden overscroll-none rounded-none border-0 bg-black p-0 text-white shadow-none"
+      style={{ animation: "none" }}
     >
+      <DialogTitle className="sr-only">{t("ar.page.title")}</DialogTitle>
       {!failed && (
         <ARCameraAttempt
           key={attemptState.id}
@@ -132,7 +138,8 @@ export default function ARViewer({
 
       {failed ? (
         <>
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-background px-5 pb-24 text-foreground">
+          <div className="absolute inset-0 z-30 flex flex-col items-center overflow-y-auto overscroll-contain bg-background px-5 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] pb-[calc(6rem+env(safe-area-inset-bottom,0px))] text-foreground">
+            <div className="my-auto w-full">
             {status === "inAppBrowserBlocked" ? (
               <InAppBrowserPrompt onRetry={restartWithFreshCamera} />
             ) : (
@@ -144,15 +151,16 @@ export default function ARViewer({
                 onRetry={restartWithFreshCamera}
               />
             )}
+            </div>
           </div>
           <ExitDock label={t("ar.viewer.actions.exit")} onExit={onExit} />
         </>
       ) : needsResumePrompt ? (
         <>
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 px-5 pb-24 backdrop-blur-sm">
+          <div className="absolute inset-0 z-30 flex flex-col items-center overflow-y-auto overscroll-contain bg-black/75 px-5 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] pb-[calc(6rem+env(safe-area-inset-bottom,0px))] backdrop-blur-sm">
             <section
               role="alert"
-              className="mx-auto flex w-full max-w-md flex-col items-center gap-4 rounded-3xl border border-white/15 bg-[#131313]/95 p-6 text-center text-white shadow-2xl sm:p-8"
+              className="m-auto flex w-full max-w-md shrink-0 flex-col items-center gap-4 rounded-3xl border border-white/15 bg-[#131313]/95 p-6 text-center text-white shadow-2xl sm:p-8"
             >
               <CameraIcon className="h-8 w-8 text-[#f1d7a4]" aria-hidden="true" />
               <p className="text-sm leading-relaxed text-white/90 sm:text-base">
@@ -174,11 +182,15 @@ export default function ARViewer({
           </div>
           <ExitDock label={t("ar.viewer.actions.exit")} onExit={onExit} />
         </>
+      ) : status === "startingCamera" || status === "startingEngine" ? (
+        <>
+          <StartupLoading status={status} />
+          <ExitDock label={t("ar.viewer.actions.exit")} onExit={onExit} />
+        </>
       ) : (
         status !== "targetUnlocked" && (
           <>
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-6 pb-20">
-              {status === "pointAtTarget" ? (
                 <div
                   className="relative h-56 w-56 rounded-3xl border border-white/25 bg-white/[0.02]"
                   aria-hidden="true"
@@ -188,9 +200,6 @@ export default function ARViewer({
                   <div className="absolute -bottom-0.5 -left-0.5 h-6 w-6 rounded-bl-2xl border-b-2 border-l-2 border-[#f1d7a4]" />
                   <div className="absolute -bottom-0.5 -right-0.5 h-6 w-6 rounded-br-2xl border-b-2 border-r-2 border-[#f1d7a4]" />
                 </div>
-              ) : (
-                <Loading />
-              )}
             </div>
             <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center bg-linear-to-t from-black/80 via-black/35 to-transparent px-3 pt-8 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
               <div className="pointer-events-auto flex max-w-full items-center gap-3 rounded-full border border-white/15 bg-[#131313]/90 py-1.5 pr-1.5 pl-4 shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-xl">
@@ -214,7 +223,8 @@ export default function ARViewer({
           </>
         )
       )}
-    </div>
+    </DialogContent>
+    </Dialog>
   );
 }
 
@@ -372,7 +382,7 @@ function ARCameraAttempt({
   const item = activeTargetIndex === null ? undefined : arData.items[activeTargetIndex];
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden bg-transparent ar-camera-stage isolate">
+    <div className="relative h-full w-full touch-none overflow-hidden overscroll-none bg-transparent ar-camera-stage isolate">
       <video
         ref={videoRef}
         autoPlay

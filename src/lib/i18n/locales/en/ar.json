@@ -75,8 +75,14 @@
       "errors": {
         "missingAssetUrls": "Missing target or model URL."
       },
+      "startup": {
+        "cameraHint": "Allow camera access when prompted.",
+        "recognitionHint": "Have your character card ready.",
+        "cameraStep": "Camera",
+        "recognitionStep": "Recognition"
+      },
       "status": {
-        "startingEngine": "Preparing image recognition...",
+        "startingEngine": "Preparing your AR experience",
         "engineTimeout": "Image recognition could not start. Check your connection and try again.",
         "targetLoadFailed": "Recognition targets could not be loaded. Check your connection and try again.",
         "engineInitFailed": "Image recognition could not initialize on this device. Please try again.",
@@ -98,7 +104,7 @@
         "videoPlaybackBlocked": "Camera preview was paused by system power saving. Tap below to resume.",
         "cameraInterrupted": "Camera stream ended while in the background. Tap below to restart the camera.",
         "webglContextLost": "3D display was interrupted by system graphics limits. Reload the 3D view to continue.",
-        "startingCamera": "Starting camera...",
+        "startingCamera": "Opening your camera",
         "cameraUnavailable": "Camera not available. Allow camera access and try again.",
         "pointAtTarget": "Point the camera at the target image.",
         "cameraFailed": "Camera failed to start. Check browser permission.",

@@ -27,6 +27,12 @@ const { ARScheme } = loadSourceModule("src/app/(works)/ar/data.ts", {
   "firebase/firestore": { collection() {}, getDocs() {} },
 });
 
+const viewerDialogMocks = {
+  Dialog: ({ children }) => children,
+  DialogContent: ({ children, className }) => React.createElement("div", { role: "dialog", "aria-modal": true, className }, children),
+  DialogTitle: ({ children, className }) => React.createElement("h2", { className }, children),
+};
+
 function events() {
   const handlers = new Map();
   return {
@@ -613,6 +619,8 @@ for (const language of ["en", "zh-TW"]) {
 
     let viewerStatusOverride = null;
     const Viewer = loadSourceModule("src/app/(works)/ar/components/ar-viewer.tsx", {
+      "@/components/ui/dialog": viewerDialogMocks,
+      "./startup-loading": { __esModule: true, default: ({ status }) => React.createElement("p", { role: "status" }, instance.getFixedT(language, "ar")(`ar.viewer.status.${status}`)) },
       "@/app/loading": { __esModule: true, default: () => React.createElement("span", null, "loading") },
       "@/components/ui/button": {
         Button: ({ children, asChild, ...props }) =>
@@ -665,6 +673,8 @@ for (const language of ["en", "zh-TW"]) {
         },
       };
       const CustomViewer = loadSourceModule("src/app/(works)/ar/components/ar-viewer.tsx", {
+        "@/components/ui/dialog": viewerDialogMocks,
+        "./startup-loading": { __esModule: true, default: ({ status }) => React.createElement("p", { role: "status" }, instance.getFixedT(language, "ar")(`ar.viewer.status.${status}`)) },
         react: { __esModule: true, default: FakeStateReact, ...FakeStateReact },
         "@/app/loading": { __esModule: true, default: () => React.createElement("span", null, "loading") },
         "@/components/ui/button": {
