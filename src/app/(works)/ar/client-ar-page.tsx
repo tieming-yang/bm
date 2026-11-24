@@ -1,8 +1,8 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { readAR } from "./data";
+import { useEffect, useRef, useState } from "react";
+import { readAR, type AR } from "./data";
 import { QueryKey } from "@/utils/query-keys";
 import Loading from "../../loading";
 import { useMultiTranslation } from "@/hooks/use-translation";
@@ -10,9 +10,10 @@ import ARViewer from "./components/ar-viewer";
 import { getR2URL } from "../../../utils/get-r2-path";
 import { requestARCamera, type PendingCameraRequest } from "@/lib/ar/camera";
 import { preloadAREngine } from "@/lib/ar/session";
-import { Button } from "@/components/ui/button";
+import { resolveARCollectionSelection } from "@/lib/ar/collections";
 import { Card, CardContent } from "@/components/ui/card";
 import { ContentState } from "@/components/ui/content-state";
+import CollectionPicker from "./components/collection-picker";
 
 type ExperienceStep = {
   number: string;
@@ -23,6 +24,7 @@ type ExperienceStep = {
 type ActiveViewerSession = {
   readonly id: number;
   readonly cameraRequest: PendingCameraRequest;
+  readonly collection: AR;
 };
 
 export default function ClientARPage() {
@@ -31,6 +33,9 @@ export default function ClientARPage() {
     (t("ar.page.experience.steps", { returnObjects: true }) as ExperienceStep[]) ?? [];
 
   const [viewerSession, setViewerSession] = useState<ActiveViewerSession | null>(null);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
+  const startButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreStartFocus = useRef(false);
   const {
     data: arData,
     isLoading: isARDataLoading,
@@ -41,13 +46,44 @@ export default function ClientARPage() {
     queryFn: readAR,
   });
 
-  const hasARCollection = Boolean(arData?.length);
+  const selectedCollection = resolveARCollectionSelection(arData ?? [], selectedCollectionId);
+  const hasARCollection = selectedCollection !== null;
+  useEffect(() => {
+    if (!arData || viewerSession) return;
+    const nextId = selectedCollection?.id ?? null;
+    if (selectedCollectionId !== nextId) setSelectedCollectionId(nextId);
+  }, [arData, selectedCollection?.id, selectedCollectionId, viewerSession]);
+
   useEffect(() => {
     if (!hasARCollection) return;
     void preloadAREngine().catch(() => {
       // Errors surface explicitly if loading still fails when the viewer starts.
     });
   }, [hasARCollection]);
+
+  useEffect(() => () => viewerSession?.cameraRequest.cancel(), [viewerSession]);
+
+  useEffect(() => {
+    if (viewerSession || !restoreStartFocus.current) return;
+    startButtonRef.current?.focus();
+    restoreStartFocus.current = false;
+  }, [viewerSession]);
+
+  if (viewerSession) {
+    return (
+      <ARViewer
+        key={viewerSession.id}
+        arData={viewerSession.collection}
+        targetURL={getR2URL(viewerSession.collection.targetsPath)}
+        initialCameraRequest={viewerSession.cameraRequest}
+        onExit={() => {
+          viewerSession.cameraRequest.cancel();
+          restoreStartFocus.current = true;
+          setViewerSession(null);
+        }}
+      />
+    );
+  }
 
   if (isARDataLoading) return <Loading />;
   if (isError) {
@@ -66,7 +102,7 @@ export default function ClientARPage() {
   }
 
   return (
-    <div className="container relative flex flex-col px-4 py-16 mx-auto min-h-svh gap-7">
+    <div className="container relative flex flex-col px-4 pt-16 pb-[calc(var(--navigation-height)+2rem)] mx-auto min-h-svh gap-10">
       <section>
         <h1 className="font-display text-4xl font-bold leading-tight tracking-tight text-balance md:text-5xl">
           {t("ar.page.title")}
@@ -76,6 +112,23 @@ export default function ClientARPage() {
             {t("ar.page.intro")}
           </p>
         </div>
+      </section>
+
+      <CollectionPicker
+        collections={arData}
+        selectedCollection={selectedCollection}
+        onSelect={setSelectedCollectionId}
+        startButtonRef={startButtonRef}
+        onStart={() => {
+          if (!selectedCollection) return;
+          const cameraRequest = requestARCamera();
+          setViewerSession((current) => ({
+            id: (current?.id ?? 0) + 1,
+            cameraRequest,
+            collection: selectedCollection,
+          }));
+        }}
+      />
 
         <section className="p-8 border shadow-xl rounded-3xl border-primary/15 bg-linear-to-r from-background/90 via-primary/5 to-background/70 shadow-primary/10 backdrop-blur">
           <div className="space-y-8">
@@ -112,39 +165,6 @@ export default function ClientARPage() {
             </ol>
           </div>
         </section>
-      </section>
-
-      {viewerSession && (
-        <div>
-          <ARViewer
-            key={viewerSession.id}
-            arData={arData[0]}
-            targetURL={getR2URL(arData[0].targetsPath)}
-            initialCameraRequest={viewerSession.cameraRequest}
-            onExit={() => {
-              viewerSession.cameraRequest.cancel();
-              setViewerSession(null);
-            }}
-          />
-        </div>
-      )}
-
-      <div className="flex mt-auto justify-center-safe">
-        {!viewerSession && (
-          <Button
-            type="button"
-            onClick={() => {
-              const cameraRequest = requestARCamera();
-              setViewerSession((current) => ({
-                id: (current?.id ?? 0) + 1,
-                cameraRequest,
-              }));
-            }}
-          >
-            {t("ar.page.start")}
-          </Button>
-        )}
-      </div>
     </div>
   );
 }

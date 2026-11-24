@@ -5,6 +5,19 @@
       "intro": "Step into Scripture through image recognition and 3D interaction, meeting Bible characters in the space before you.",
       "empty": "No AR experiences are available yet.",
       "start": "Start AR",
+      "collections": {
+        "title": "Choose your collection",
+        "description": "Choose the collection that matches your printed cards.",
+        "numberedTitle": "Collection {{number}}",
+        "characterCount_one": "{{count}} character",
+        "characterCount_other": "{{count}} characters",
+        "more": "+{{count}} more",
+        "viewCharacters_one": "View {{count}} character",
+        "viewCharacters_other": "View all {{count}} characters",
+        "selected": "{{collection}} selected",
+        "unavailable": "No characters are available in this collection yet.",
+        "noneAvailable": "No collections are ready to start yet."
+      },
       "experience": {
         "badge": "AR Guide",
         "title": "How It Works",

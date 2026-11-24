@@ -5,6 +5,19 @@
       "intro": "透過影像辨識與 3D 互動走進聖經，讓經文人物在你眼前立體呈現，陪你在光影中遇見神的故事。",
       "empty": "目前尚未開放 AR 體驗。",
       "start": "啟動AR體驗",
+      "collections": {
+        "title": "選擇你的聖經人物輯",
+        "description": "請選擇與手上人物卡相符的輯別。",
+        "numberedTitle": "第 {{number}} 輯",
+        "characterCount_one": "{{count}} 位人物",
+        "characterCount_other": "{{count}} 位人物",
+        "more": "另有 {{count}} 位",
+        "viewCharacters_one": "查看 {{count}} 位人物",
+        "viewCharacters_other": "查看全部 {{count}} 位人物",
+        "selected": "已選擇{{collection}}",
+        "unavailable": "這一輯目前尚未加入人物。",
+        "noneAvailable": "目前尚無可啟動的聖經人物輯。"
+      },
       "experience": {
         "badge": "AR 指南",
         "title": "體驗方式",
